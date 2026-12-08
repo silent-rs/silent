@@ -518,6 +518,7 @@ SeaORM 2.0 自带 `rbac` feature（`load_rbac`、`restricted_for`、`RbacEngine:
 | `sys_operation_log`、`sys_login_log` | 操作与登录审计 | 含 `trace_id`、IP、UA、结果 |
 | `sys_job`、`sys_job_log` | `name`、`cron`、`handler`、`mutex`、`status` 与执行记录 | 定时任务定义与执行历史 |
 | `sys_user_token` | `token_hash`、`user_id`、`kind`、`expires_at`、`revoked_at`、`ip`、`ua` | 不透明令牌；启用 Redis feature 时改存 Redis |
+| `sys_user_identity` | `user_id`、`provider`（issuer）、`subject`、`email`、`nickname` 与审计字段 | 外部身份（OIDC 等）到本地用户的映射，唯一键 `(provider, subject)` |
 
 系统表全部由框架迁移创建和升级（§6.5），业务表不与系统表建外键。系统表的实体由框架 crate 提供，`generate entity` 默认跳过它们。
 

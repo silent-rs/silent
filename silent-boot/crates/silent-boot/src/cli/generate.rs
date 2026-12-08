@@ -25,6 +25,24 @@ pub const DEFAULT_IGNORED_TABLES: &[&str] = &[
     "sb_migrations",
     "sb_migration_log",
     "sb_locks",
+    // 系统表由框架迁移创建、实体由框架 crate 提供（docs/design.md §7.1），生成时跳过。
+    "sys_user",
+    "sys_role",
+    "sys_menu",
+    "sys_dept",
+    "sys_user_role",
+    "sys_role_menu",
+    "sys_role_dept",
+    "sys_dict_type",
+    "sys_dict_data",
+    "sys_config",
+    "sys_operation_log",
+    "sys_login_log",
+    "sys_job",
+    "sys_job_log",
+    "sys_user_token",
+    "sys_user_identity",
+    "rbac_version",
 ];
 
 /// `generate entity` 的可选参数。

@@ -32,9 +32,10 @@ pub struct FrameworkMigrator;
 
 impl MigratorTrait for FrameworkMigrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(
-            framework::m20261125_000001_create_sb_migration_log::Migration,
-        )]
+        vec![
+            Box::new(framework::m20261125_000001_create_sb_migration_log::Migration),
+            Box::new(framework::m20261126_000001_create_sys_tables::Migration),
+        ]
     }
 
     fn migration_table_name() -> DynIden {

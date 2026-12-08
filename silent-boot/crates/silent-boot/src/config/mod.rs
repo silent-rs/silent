@@ -101,6 +101,10 @@ pub struct AppConfig {
     pub cors: CorsConfig,
     /// `[openapi]`
     pub openapi: OpenApiConfig,
+    /// `[auth]`。启用 `auth` feature 时生效；没启用时这个段只做配置校验，不装配认证。
+    pub auth: AuthConfig,
+    /// `[rbac]`。启用 `auth` feature 时生效。
+    pub rbac: RbacConfig,
 }
 
 /// `[app]`
@@ -252,6 +256,279 @@ impl OpenApiConfig {
     }
 }
 
+/// `[auth]`：认证。见 `docs/design.md` §7.2。
+///
+/// 默认关闭：没写 `[auth]` 时不装配认证中间件，`/api/*` 保持 M1 的行为。
+/// 打开后框架挂载登录、刷新、登出、当前用户和 OIDC 路由，并对 `/api/*` 做默认拒绝。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    /// 是否启用认证。默认 `false`。
+    pub enabled: bool,
+    /// 访问令牌的存活时间，滑动续期。默认 2 小时。
+    pub access_ttl: Duration,
+    /// 刷新令牌的存活时间，使用即轮换。默认 7 天。
+    pub refresh_ttl: Duration,
+    /// 连续登录失败多少次后锁定。默认 5。
+    pub max_failed_attempts: u32,
+    /// 锁定时长。默认 15 分钟。
+    pub lock_duration: Duration,
+    /// 失败计数窗口：窗口内的失败才累计。默认 15 分钟。
+    pub failed_window: Duration,
+    /// 令牌 Cookie 的名字。默认 `sb_access_token`。
+    pub cookie_name: String,
+    /// 刷新令牌 Cookie 的名字。默认 `sb_refresh_token`。
+    pub refresh_cookie_name: String,
+    /// Cookie 的 `SameSite`：`lax`（默认）、`strict`、`none`。
+    pub cookie_same_site: String,
+    /// 是否给 Cookie 加 `Secure`。不写时：线上环境为 `true`。
+    pub cookie_secure: Option<bool>,
+    /// 可信代理的 IP 或 CIDR。只有来自可信代理的 `X-Forwarded-For` / `X-Real-IP` 才被采信，
+    /// 用来解析真实客户端 IP（登录日志、限流）。默认空：不采信任何转发头。
+    pub trusted_proxies: Vec<String>,
+    /// 不需要登录也能访问的路径前缀（相对于 `base_path` 之后）。登录、健康检查、
+    /// OpenAPI 和静态资源始终放行，这里写业务上要公开的接口，例如 `["/api/public"]`。
+    pub public_paths: Vec<String>,
+    /// 首次启动时没有管理员就引导创建。默认 `true`：随机密码只打印一次。
+    pub bootstrap_admin: bool,
+    /// 引导管理员的用户名。默认 `admin`。
+    pub bootstrap_username: String,
+    /// `[auth.oidc]`：OIDC client。需要 `oidc` feature。
+    pub oidc: OidcConfig,
+}
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            access_ttl: Duration::from_secs(2 * 3600),
+            refresh_ttl: Duration::from_secs(7 * 24 * 3600),
+            max_failed_attempts: 5,
+            lock_duration: Duration::from_secs(15 * 60),
+            failed_window: Duration::from_secs(15 * 60),
+            cookie_name: "sb_access_token".to_owned(),
+            refresh_cookie_name: "sb_refresh_token".to_owned(),
+            cookie_same_site: "lax".to_owned(),
+            cookie_secure: None,
+            trusted_proxies: Vec::new(),
+            public_paths: Vec::new(),
+            bootstrap_admin: true,
+            bootstrap_username: "admin".to_owned(),
+            oidc: OidcConfig::default(),
+        }
+    }
+}
+impl AuthConfig {
+    /// Cookie 是否加 `Secure`。
+    pub fn cookie_secure_for(&self, env: Env) -> bool {
+        self.cookie_secure.unwrap_or(env.is_production())
+    }
+    /// 校验认证段的取值。`validate` 里调用。
+    fn validate(&self) -> Result<(), ConfigError> {
+        check_non_zero("auth.access_ttl", self.access_ttl)?;
+        check_non_zero("auth.refresh_ttl", self.refresh_ttl)?;
+        check_non_zero("auth.lock_duration", self.lock_duration)?;
+        check_non_zero("auth.failed_window", self.failed_window)?;
+        if self.max_failed_attempts == 0 {
+            return Err(ConfigError::Invalid(
+                "auth.max_failed_attempts 必须大于 0".to_owned(),
+            ));
+        }
+        if self.cookie_name.is_empty() || self.refresh_cookie_name.is_empty() {
+            return Err(ConfigError::Invalid(
+                "auth.cookie_name 和 auth.refresh_cookie_name 不能为空".to_owned(),
+            ));
+        }
+        if self.cookie_name == self.refresh_cookie_name {
+            return Err(ConfigError::Invalid(
+                "auth.cookie_name 和 auth.refresh_cookie_name 不能相同".to_owned(),
+            ));
+        }
+        match self.cookie_same_site.to_ascii_lowercase().as_str() {
+            "lax" | "strict" | "none" => {}
+            other => {
+                return Err(ConfigError::Invalid(format!(
+                    "auth.cookie_same_site 只支持 lax、strict、none，收到 {other:?}"
+                )));
+            }
+        }
+        if self.cookie_same_site.eq_ignore_ascii_case("none") && self.cookie_secure == Some(false) {
+            return Err(ConfigError::Invalid(
+                "auth.cookie_same_site = \"none\" 时 Cookie 必须带 Secure".to_owned(),
+            ));
+        }
+        for proxy in &self.trusted_proxies {
+            if parse_ip_or_cidr(proxy).is_none() {
+                return Err(ConfigError::Invalid(format!(
+                    "auth.trusted_proxies 里的 {proxy:?} 不是有效的 IP 或 CIDR"
+                )));
+            }
+        }
+        for path in &self.public_paths {
+            if !path.starts_with('/') {
+                return Err(ConfigError::Invalid(format!(
+                    "auth.public_paths 里的 {path:?} 必须以 / 开头，例如 \"/api/public\""
+                )));
+            }
+        }
+        if self.bootstrap_admin && self.bootstrap_username.is_empty() {
+            return Err(ConfigError::Invalid(
+                "auth.bootstrap_username 不能为空".to_owned(),
+            ));
+        }
+        self.oidc.validate()
+    }
+}
+
+/// `[auth.oidc]`：OIDC client（授权码流程 + PKCE）。见 `docs/design.md` §7.5。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OidcConfig {
+    /// 是否启用 OIDC 登录。默认 `false`。需要 `oidc` feature，缺了会在启动时报错。
+    pub enabled: bool,
+    /// 发行方地址，例如 `https://accounts.example.com`。发现文档在
+    /// `<issuer>/.well-known/openid-configuration`。
+    pub issuer: String,
+    /// 客户端 ID。
+    pub client_id: String,
+    /// 客户端密钥。建议只通过环境变量 `APP__AUTH__OIDC__CLIENT_SECRET` 或 `_FILE` 注入，
+    /// 不要写进仓库里的 `app.toml`。
+    pub client_secret: String,
+    /// 回调地址，必须和 IdP 里登记的一致，例如 `https://app.example.com/api/auth/oidc/callback`。
+    pub redirect_uri: String,
+    /// 申请的 scope。不写时是 `openid profile email`。
+    pub scopes: Vec<String>,
+    /// IdP 里没有这个用户时是否自动建本地用户。默认 `true`。
+    pub auto_provision: bool,
+    /// 自动建用户时默认分配的角色编码。不写时不分配角色（登录后没有任何权限，
+    /// 由管理员在后台授权）。角色不存在时忽略并记日志。
+    pub default_role: String,
+    /// 登录成功后跳回的前端地址。不写时跳到 `base_path` 根路径。
+    pub post_login_redirect: String,
+}
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            redirect_uri: String::new(),
+            scopes: vec![
+                "openid".to_owned(),
+                "profile".to_owned(),
+                "email".to_owned(),
+            ],
+            auto_provision: true,
+            default_role: String::new(),
+            post_login_redirect: String::new(),
+        }
+    }
+}
+impl OidcConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enabled {
+            return Ok(());
+        }
+        for (name, value) in [
+            ("auth.oidc.issuer", &self.issuer),
+            ("auth.oidc.client_id", &self.client_id),
+            ("auth.oidc.redirect_uri", &self.redirect_uri),
+        ] {
+            if value.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "{name} 不能为空（auth.oidc.enabled = true 时必填）"
+                )));
+            }
+        }
+        if !self.issuer.starts_with("https://") && !self.issuer.starts_with("http://") {
+            return Err(ConfigError::Invalid(format!(
+                "auth.oidc.issuer 应写成 \"https://accounts.example.com\"，收到 {:?}",
+                self.issuer
+            )));
+        }
+        if !self.redirect_uri.starts_with("https://") && !self.redirect_uri.starts_with("http://") {
+            return Err(ConfigError::Invalid(format!(
+                "auth.oidc.redirect_uri 应写成完整的回调地址，收到 {:?}",
+                self.redirect_uri
+            )));
+        }
+        if self.scopes.iter().all(|scope| scope != "openid") {
+            return Err(ConfigError::Invalid(
+                "auth.oidc.scopes 必须包含 openid".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `[rbac]`：权限与多节点缓存。见 `docs/design.md` §7.3、§7.4。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RbacConfig {
+    /// 节点比对 `rbac_version` 的间隔。默认 2 秒，变更后目标 5 秒内全副本生效。
+    pub version_poll_interval: Duration,
+    /// 令牌到用户的缓存存活时间。默认 30 秒；登出和强制下线会立即失效本节点，
+    /// 其他节点靠版本号在轮询间隔内失效。
+    pub token_cache_ttl: Duration,
+    /// 用户权限快照的缓存存活时间。默认 30 秒。
+    pub user_cache_ttl: Duration,
+}
+impl Default for RbacConfig {
+    fn default() -> Self {
+        Self {
+            version_poll_interval: Duration::from_secs(2),
+            token_cache_ttl: Duration::from_secs(30),
+            user_cache_ttl: Duration::from_secs(30),
+        }
+    }
+}
+impl RbacConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        check_non_zero("rbac.version_poll_interval", self.version_poll_interval)?;
+        check_non_zero("rbac.token_cache_ttl", self.token_cache_ttl)?;
+        check_non_zero("rbac.user_cache_ttl", self.user_cache_ttl)?;
+        Ok(())
+    }
+}
+
+/// 解析 `trusted_proxies` 的一项：单个 IP 或 CIDR（`10.0.0.0/8`）。返回规范化后的
+/// `(网络地址, 前缀长度)`，IP 不合法时是 `None`。IPv6 只支持单个地址和 `/128` 形式的前缀。
+pub fn parse_ip_or_cidr(text: &str) -> Option<(std::net::IpAddr, u32)> {
+    use std::net::IpAddr;
+    let (ip_text, prefix) = match text.split_once('/') {
+        Some((ip, prefix)) => {
+            let prefix: u32 = prefix.trim().parse().ok()?;
+            (ip.trim(), Some(prefix))
+        }
+        None => (text.trim(), None),
+    };
+    let ip: IpAddr = ip_text.parse().ok()?;
+    let max = match ip {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    };
+    let prefix = prefix.unwrap_or(max);
+    if prefix > max {
+        return None;
+    }
+    Some((ip, prefix))
+}
+
+/// `ip` 是否落在 `network/prefix` 里。
+pub fn ip_in_cidr(ip: std::net::IpAddr, network: std::net::IpAddr, prefix: u32) -> bool {
+    match (ip, network) {
+        (std::net::IpAddr::V4(ip), std::net::IpAddr::V4(network)) => {
+            let shift = 32u32.saturating_sub(prefix);
+            (u32::from(ip) >> shift) == (u32::from(network) >> shift)
+        }
+        (std::net::IpAddr::V6(ip), std::net::IpAddr::V6(network)) => {
+            let shift = 128u32.saturating_sub(prefix);
+            (u128::from(ip) >> shift) == (u128::from(network) >> shift)
+        }
+        _ => false,
+    }
+}
+
 impl AppConfig {
     /// 从当前目录加载配置，环境变量取自进程环境。
     pub fn load() -> Result<Self, ConfigError> {
@@ -368,6 +645,8 @@ impl AppConfig {
                 "openapi.path 不能为空，例如 \"/swagger\"".to_owned(),
             ));
         }
+        self.auth.validate()?;
+        self.rbac.validate()?;
         Ok(())
     }
 

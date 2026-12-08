@@ -51,18 +51,17 @@
 - [ ] 所有子命令的 `--json` 输出（现在只有 `migrate status`）
 - [ ] 命名连接的迁移目录和 `--db <name>`
 - [ ] Silent 的 `Logger` 中间件的 `peer` 只读 `x-real-ip`，没有就是 `-`；框架自己的访问日志里补上 TCP 对端和可信代理解析（配合 M2 的 `trusted_proxies`）
-- [ ] `AppConfig` 里加 `auth`、`rbac`、`config_center` 段（随 M2、M4）
+- [x] `AppConfig` 里加 `auth`、`rbac` 段（M2 已完成；`config_center` 随 M4）
 
-## M2 认证与 RBAC（未开始）
-
-完成标准见 `PLAN.md` §5。按依赖顺序：
-
-1. [ ] 系统表的框架迁移：`sys_user`、`sys_role`、`sys_menu`、`sys_dept`、`sys_dict`、`sys_config`、`sys_log`（设计 §7.1）
-2. [ ] 不透明令牌：签发、校验、刷新、登出、撤销，令牌哈希存储（D3）
-3. [ ] 登录接口：argon2 校验、失败次数锁定、限流；首次启动引导默认管理员（随机密码只打印一次）
-4. [ ] `CurrentUser` 提取器、认证中间件、`user.require("模块:资源:动作")` 的权限校验
-5. [ ] `trusted_proxies` 配置和真实 IP 解析
-6. [ ] 配置里的 `auth`、`rbac` 段
-7. [ ] 双节点下角色变更 5 秒内生效（版本号加短 TTL）
-8. [ ] 管理前端基座：Vue 3 + Vite + shadcn-vue，登录页、布局、动态菜单；Vite 开发服务器代理 `/api`（D5）
-9. [ ] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通
+## M2 认证与 RBAC（已完成，分支 `feature/m2-auth-rbac`，叠加在 M1 的草稿 PR 之上）
+完成标准见 `PLAN.md` §5。逐条对照：
+1. [x] 系统表的框架迁移：`sys_user`、`sys_role`、`sys_menu`、`sys_dept`、`sys_dict_type/data`、`sys_config`、`sys_operation_log`、`sys_login_log`、`sys_job/log`、`sys_user_token`、`sys_user_identity`、`rbac_version`（设计 §7.1、§7.5）
+2. [x] 不透明令牌：签发、校验（滑动续期）、刷新轮换、登出、撤销，SHA-256 哈希存储（D3）
+3. [x] 登录接口：argon2 校验、失败次数锁定、登录日志；首次启动引导默认管理员（随机密码只打印一次）
+4. [x] `CurrentUser` 提取器、认证中间件（默认拒绝 `/api/*`）、`user.require("模块:资源:动作")`
+5. [x] `trusted_proxies` 配置和真实 IP 解析（只采信可信代理的转发头）
+6. [x] 配置里的 `auth`、`rbac` 段（含 `[auth.oidc]`）
+7. [x] 双节点下角色变更 5 秒内生效（`rbac_version` 轮询 + 短 TTL 缓存）
+8. [ ] 管理前端基座：Vue 3 + Vite + shadcn-vue，登录页、布局、动态菜单；Vite 开发服务器代理 `/api`（D5）——留待后续，demo 先用占位页 + 登录表单
+9. [x] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通、版本失效；OIDC mock IdP 全流程
+10. [x] OIDC client（`oidc` feature）：授权码 + PKCE、发现文档缓存、ID Token 验签、自动建用户

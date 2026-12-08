@@ -1,0 +1,515 @@
+//! M2 验证：认证与 RBAC。
+//!
+//! - 登录：成功返回令牌对 + Cookie；错误密码 401；连续失败锁定；
+//! - 令牌：过期 401、登出撤销、refresh 轮换（旧 refresh 失效）；
+//! - 鉴权：未登录 401、已登录无权限 403、超管放行；
+//! - 多节点：`rbac_version` 变化后另一节点的缓存失效（5 秒内生效）；
+//! - 引导管理员：全新库首次启动建管理员，随机密码只打印一次（日志里能看到用户名）。
+#![cfg(feature = "auth")]
+mod common;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use serde_json::json;
+use silent::StatusCode;
+use silent::prelude::Route;
+use silent::testing::TestClient;
+use silent_boot::auth::CurrentUser;
+use silent_boot::auth::entity::{sys_menu, sys_role, sys_role_menu, sys_user, sys_user_role};
+use silent_boot::config::{AppConfig, AuthConfig, AutoApply, DatabaseConfig, MigrateConfig};
+use silent_boot::prelude::*;
+
+/// 需要 `article:delete` 权限的接口：测 401/403。
+async fn delete_article(user: CurrentUser) -> Result<Envelope<serde_json::Value>> {
+    user.require("article:delete")?;
+    Ok(Envelope::ok(json!({ "deleted": true })))
+}
+
+/// 不需要额外权限的接口：登录后可访问。
+async fn list_articles(user: CurrentUser) -> Result<Envelope<serde_json::Value>> {
+    Ok(Envelope::ok(json!({ "user": user.username })))
+}
+
+fn routes() -> Route {
+    Route::new("api").append(
+        Route::new("articles")
+            .get(list_articles)
+            .delete(delete_article),
+    )
+}
+
+fn config(dir: &std::path::Path) -> AppConfig {
+    AppConfig {
+        database: DatabaseConfig {
+            url: format!("sqlite://{}/data/app.db", dir.display()),
+            migrate: MigrateConfig {
+                auto_apply: AutoApply::Always,
+                ..MigrateConfig::default()
+            },
+            ..DatabaseConfig::default()
+        },
+        auth: AuthConfig {
+            enabled: true,
+            max_failed_attempts: 3,
+            bootstrap_admin: false,
+            ..AuthConfig::default()
+        },
+        ..AppConfig::default()
+    }
+}
+
+async fn build(dir: &std::path::Path) -> silent_boot::app::App {
+    App::with_config(config(dir))
+        .route(routes())
+        .build()
+        .await
+        .expect("build app")
+}
+
+/// 建一个用户并（可选）分配角色。返回用户 ID。
+async fn create_user(
+    app: &silent_boot::app::App,
+    username: &str,
+    password: &str,
+    role_code: Option<&str>,
+) -> String {
+    let db = app.state().db.db();
+    let now = chrono::Local::now().naive_local();
+    let hash = silent::prelude::argon2::make_password(password.to_owned()).expect("hash");
+    let user_id = scru128::new_string();
+    sys_user::ActiveModel {
+        id: Set(user_id.clone()),
+        dept_id: Set(None),
+        username: Set(username.to_owned()),
+        nickname: Set(None),
+        email: Set(None),
+        phone: Set(None),
+        password_hash: Set(hash),
+        status: Set(1),
+        last_login_at: Set(None),
+        failed_attempts: Set(0),
+        locked_until: Set(None),
+        last_failed_at: Set(None),
+        created_by: Set(None),
+        updated_by: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        deleted_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .expect("insert user");
+    if let Some(code) = role_code {
+        let role = sys_role::Entity::find()
+            .filter(sys_role::Column::Code.eq(code.to_owned()))
+            .one(db)
+            .await
+            .expect("find role")
+            .expect("role exists");
+        sys_user_role::ActiveModel {
+            user_id: Set(user_id.clone()),
+            role_id: Set(role.id),
+        }
+        .insert(db)
+        .await
+        .expect("assign role");
+    }
+    user_id
+}
+
+/// 建角色 + 菜单权限并关联。返回角色 ID。
+async fn create_role_with_perm(
+    app: &silent_boot::app::App,
+    code: &str,
+    permission: &str,
+) -> String {
+    let db = app.state().db.db();
+    let now = chrono::Local::now().naive_local();
+    let role_id = scru128::new_string();
+    sys_role::ActiveModel {
+        id: Set(role_id.clone()),
+        name: Set(code.to_owned()),
+        code: Set(code.to_owned()),
+        sort: Set(0),
+        status: Set(1),
+        data_scope: Set(5),
+        remark: Set(None),
+        created_by: Set(None),
+        updated_by: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        deleted_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .expect("insert role");
+    let menu_id = scru128::new_string();
+    sys_menu::ActiveModel {
+        id: Set(menu_id.clone()),
+        parent_id: Set(None),
+        name: Set(permission.to_owned()),
+        menu_type: Set("F".to_owned()),
+        path: Set(None),
+        component: Set(None),
+        permission: Set(Some(permission.to_owned())),
+        icon: Set(None),
+        sort: Set(0),
+        visible: Set(1),
+        status: Set(1),
+        created_by: Set(None),
+        updated_by: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        deleted_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .expect("insert menu");
+    sys_role_menu::ActiveModel {
+        role_id: Set(role_id.clone()),
+        menu_id: Set(menu_id),
+    }
+    .insert(db)
+    .await
+    .expect("link role-menu");
+    role_id
+}
+
+async fn login(
+    app: &silent_boot::app::App,
+    username: &str,
+    password: &str,
+) -> (StatusCode, serde_json::Value) {
+    let res = TestClient::post("/api/auth/login")
+        .json(&json!({ "username": username, "password": password }))
+        .send(app.router())
+        .await;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn login_success_wrong_password_and_lockout() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_user(&app, "alice", "s3cret-pass", None).await;
+
+    // 错误密码：401，包络。
+    let (status, body) = login(&app, "alice", "wrong").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], 40100);
+
+    // 用户不存在也是同一个 401（不暴露用户名是否存在）。
+    let (status, _) = login(&app, "nobody", "whatever").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 连续失败 3 次（max_failed_attempts=3）后锁定：正确密码也进不来。
+    let _ = login(&app, "alice", "wrong").await;
+    let _ = login(&app, "alice", "wrong").await;
+    let (status, _) = login(&app, "alice", "s3cret-pass").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "锁定后正确密码也应被拒");
+
+    // 登录日志记了失败。
+    let db = app.state().db.db();
+    let logs = silent_boot::auth::entity::sys_login_log::Entity::find()
+        .filter(silent_boot::auth::entity::sys_login_log::Column::Username.eq("alice".to_owned()))
+        .all(db)
+        .await
+        .expect("login logs");
+    assert!(logs.iter().any(|log| log.result == "failure"));
+}
+
+#[tokio::test]
+async fn login_issues_tokens_and_authenticates_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_role_with_perm(&app, "editor", "article:delete").await;
+    create_user(&app, "bob", "bob-pass-123", Some("editor")).await;
+
+    let (status, body) = login(&app, "bob", "bob-pass-123").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let access = body["data"]["accessToken"]
+        .as_str()
+        .expect("access token")
+        .to_owned();
+    let refresh = body["data"]["refreshToken"]
+        .as_str()
+        .expect("refresh token")
+        .to_owned();
+    assert_eq!(body["data"]["tokenType"], "Bearer");
+
+    // 带 Bearer 访问受保护接口。
+    let res = TestClient::get("/api/articles")
+        .header("authorization", format!("Bearer {access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = res.json().await;
+    assert_eq!(body["data"]["user"], "bob");
+
+    // 有 article:delete 权限的角色可以删。
+    let res = TestClient::delete("/api/articles")
+        .header("authorization", format!("Bearer {access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+
+    // refresh 轮换：旧 refresh 失效，新对可用。
+    let res = TestClient::post("/api/auth/refresh")
+        .header("x-refresh-token", &refresh)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let body: serde_json::Value = res.json().await;
+    let new_access = body["data"]["accessToken"]
+        .as_str()
+        .expect("new access")
+        .to_owned();
+    assert_ne!(new_access, access);
+
+    // 旧 refresh 再用一次：401。
+    let res = TestClient::post("/api/auth/refresh")
+        .header("x-refresh-token", &refresh)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 登出后 access 失效。
+    let res = TestClient::post("/api/auth/logout")
+        .header("authorization", format!("Bearer {new_access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = TestClient::get("/api/articles")
+        .header("authorization", format!("Bearer {new_access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn unauthenticated_is_401_and_forbidden_is_403() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_user(&app, "carol", "carol-pass-1", None).await;
+
+    // 未登录访问 /api/*：401。
+    let res = TestClient::get("/api/articles").send(app.router()).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let body: serde_json::Value = res.json().await;
+    assert_eq!(body["code"], 40100);
+
+    // 登录但无 article:delete 权限：403。
+    let (_, body) = login(&app, "carol", "carol-pass-1").await;
+    let access = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    let res = TestClient::delete("/api/articles")
+        .header("authorization", format!("Bearer {access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body: serde_json::Value = res.json().await;
+    assert_eq!(body["code"], 40301);
+    assert!(body["message"].as_str().unwrap().contains("article:delete"));
+
+    // 健康检查不需要登录。
+    let res = TestClient::get("/healthz").send(app.router()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn expired_token_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    let user_id = create_user(&app, "dave", "dave-pass-123", None).await;
+    let (_, body) = login(&app, "dave", "dave-pass-123").await;
+    let access = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+
+    // 把令牌过期时间改到过去。
+    let db = app.state().db.db();
+    let rows = silent_boot::auth::entity::sys_user_token::Entity::find()
+        .filter(silent_boot::auth::entity::sys_user_token::Column::UserId.eq(user_id.clone()))
+        .all(db)
+        .await
+        .expect("tokens");
+    for row in rows {
+        let mut active: silent_boot::auth::entity::sys_user_token::ActiveModel = row.into();
+        active.expires_at = Set(chrono::Local::now().naive_local() - chrono::Duration::hours(1));
+        active.update(db).await.expect("expire token");
+    }
+    // 清掉本节点缓存（模拟另一节点：缓存里没有这条）。
+    let service = app.state().auth_service().expect("auth service").clone();
+    service.tokens().clear_cache().await;
+
+    let res = TestClient::get("/api/articles")
+        .header("authorization", format!("Bearer {access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn rbac_version_change_invalidates_other_node_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    // 节点 A 和节点 B 共用同一个库文件。
+    let app_a = build(dir.path()).await;
+    let app_b = build(dir.path()).await;
+    create_role_with_perm(&app_a, "viewer", "article:list").await;
+    let user_id = create_user(&app_a, "erin", "erin-pass-123", None).await;
+
+    let (_, body) = login(&app_a, "erin", "erin-pass-123").await;
+    let access = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+
+    // 节点 B 上先访问一次（建立缓存，此时无 article:delete 权限）。
+    let res = TestClient::delete("/api/articles")
+        .header("authorization", format!("Bearer {access}"))
+        .send(app_b.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 节点 A 给用户分配 viewer 角色（含 article:delete？viewer 只有 article:list，
+    // 这里改授 article:delete 的角色来验证生效）。
+    create_role_with_perm(&app_a, "deleter", "article:delete").await;
+    let db = app_a.state().db.db();
+    let role = sys_role::Entity::find()
+        .filter(sys_role::Column::Code.eq("deleter".to_owned()))
+        .one(db)
+        .await
+        .expect("find deleter")
+        .expect("deleter exists");
+    sys_user_role::ActiveModel {
+        user_id: Set(user_id.clone()),
+        role_id: Set(role.id),
+    }
+    .insert(db)
+    .await
+    .expect("assign deleter");
+    // 授权变更递增版本号。
+    let service_a = app_a
+        .state()
+        .auth_service()
+        .expect("auth service a")
+        .clone();
+    service_a.bump_rbac_version().await.expect("bump version");
+
+    // 节点 B 的中间件下次请求会比对版本并清缓存——这里直接触发一次比对模拟轮询。
+    let service_b = app_b
+        .state()
+        .auth_service()
+        .expect("auth service b")
+        .clone();
+    let changed = service_b.refresh_version().await.expect("refresh version");
+    assert!(changed, "版本号变化应被感知");
+
+    let res = TestClient::delete("/api/articles")
+        .header("authorization", format!("Bearer {access}"))
+        .send(app_b.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "角色变更后应立即有权限");
+}
+
+#[tokio::test]
+async fn bootstrap_creates_admin_on_fresh_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.auth.bootstrap_admin = true;
+    cfg.auth.bootstrap_username = "root".to_owned();
+    let app = App::with_config(cfg)
+        .route(routes())
+        .build()
+        .await
+        .expect("build app");
+    let db = app.state().db.db();
+    let admin = sys_user::Entity::find()
+        .filter(sys_user::Column::Username.eq("root".to_owned()))
+        .one(db)
+        .await
+        .expect("find admin")
+        .expect("admin bootstrapped");
+    assert_eq!(admin.status, 1);
+    // admin 角色已分配。
+    let links = sys_user_role::Entity::find()
+        .filter(sys_user_role::Column::UserId.eq(admin.id.clone()))
+        .all(db)
+        .await
+        .expect("user roles");
+    assert_eq!(links.len(), 1);
+    let role = sys_role::Entity::find_by_id(links[0].role_id.clone())
+        .one(db)
+        .await
+        .expect("find role")
+        .expect("admin role");
+    assert_eq!(role.code, "admin");
+
+    // 再次启动不重复创建。
+    let app2 = build(dir.path()).await;
+    let count = sys_user::Entity::find()
+        .filter(sys_user::Column::Username.eq("root".to_owned()))
+        .paginate(db, 1)
+        .num_items()
+        .await
+        .expect("count admins");
+    assert_eq!(count, 1);
+    let _ = app2;
+}
+
+#[tokio::test]
+async fn me_returns_current_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_user(&app, "frank", "frank-pass-1", None).await;
+    let (_, body) = login(&app, "frank", "frank-pass-1").await;
+    let access = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = res.json().await;
+    assert_eq!(body["data"]["username"], "frank");
+    assert_eq!(body["data"]["dataScope"], 5);
+}
+
+#[tokio::test]
+async fn cookie_login_works_without_bearer() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_user(&app, "grace", "grace-pass-1", None).await;
+    let res = TestClient::post("/api/auth/login")
+        .json(&json!({ "username": "grace", "password": "grace-pass-1" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    // 登录响应带 HttpOnly Cookie（先读头，json() 会消耗响应）。
+    let set_cookie = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert!(set_cookie.contains("sb_access_token="), "{set_cookie}");
+    assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
+    let body: serde_json::Value = res.json().await;
+    let access = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+
+    // 只带 Cookie（无 Bearer）也能访问。
+    let res = TestClient::get("/api/articles")
+        .header("cookie", format!("sb_access_token={access}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+}

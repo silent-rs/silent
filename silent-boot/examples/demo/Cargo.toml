@@ -11,7 +11,7 @@ resolver = "3"
 members = ["migration", "entity"]
 
 [workspace.dependencies]
-silent-boot = { path = "../../crates/silent-boot", default-features = false, features = ["cli", "openapi", "compression", "sqlite"] }
+silent-boot = { path = "../../crates/silent-boot", default-features = false, features = ["cli", "openapi", "compression", "auth", "oidc", "sqlite"] }
 sea-orm = { version = "2.0.4", default-features = false, features = [
     "macros",
     "runtime-tokio",

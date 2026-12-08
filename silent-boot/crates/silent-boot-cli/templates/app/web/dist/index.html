@@ -20,6 +20,12 @@
   <div id="app">
     <h1>{{ title }}</h1>
     <p>这是脚手架自带的占位页面：接口在 <code>/api/articles</code>，文档在 <a href="/swagger/">/swagger</a>。</p>
+    <form id="login">
+      <input id="username" placeholder="用户名" required>
+      <input id="password" type="password" placeholder="密码" required>
+      <button type="submit">登录</button>
+    </form>
+    <p class="error" id="login-error"></p>
     <form id="create">
       <input id="title" placeholder="标题" required>
       <button type="submit">新建文章</button>
@@ -68,8 +74,20 @@
       }
     });
 
+    document.getElementById("login").addEventListener("submit", async function (event) {
+      event.preventDefault();
+      const username = document.getElementById("username").value;
+      const password = document.getElementById("password").value;
+      try {
+        await call("POST", "/api/auth/login", { username: username, password: password });
+        document.getElementById("login-error").textContent = "";
+        await refresh();
+      } catch (e) {
+        document.getElementById("login-error").textContent = e.message;
+      }
+    });
     refresh().catch(function (e) {
-      document.getElementById("error").textContent = e.message + "（先执行一次 `cargo run -- migrate up`）";
+      document.getElementById("error").textContent = e.message + "（先执行一次 `cargo run -- migrate up`，再登录）";
     });
   </script>
 </body>
