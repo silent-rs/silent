@@ -134,6 +134,10 @@ impl OidcClient {
             openidconnect::Nonce::new_random,
         );
         for scope in &self.config.scopes {
+            // `from_provider_metadata` 建的 client 默认自动加 openid scope，这里跳过避免重复。
+            if scope == "openid" {
+                continue;
+            }
             request = request.add_scope(openidconnect::Scope::new(scope.clone()));
         }
         let (url, csrf_token, nonce) = request.set_pkce_challenge(pkce_challenge).url();
