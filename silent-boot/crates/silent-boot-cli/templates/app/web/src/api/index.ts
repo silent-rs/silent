@@ -2,6 +2,7 @@ import { api } from './request'
 import type {
   ConfigItem,
   CurrentUser,
+  DataTable,
   DictDataItem,
   DictTypeItem,
   GroupItem,
@@ -109,4 +110,21 @@ export const onlineApi = {
   list: () => api.get<OnlineUserItem[]>('/api/system/online'),
   forceLogout: (userId: string) =>
     api.post<null>(`/api/system/online/${userId}/force-logout`),
+}
+
+export const dataApi = {
+  tables: () => api.get<DataTable[]>('/api/data'),
+  rows: (table: string, page = 1, pageSize = 20) =>
+    api.get<PageResult<Record<string, unknown>>>(
+      `/api/data/${encodeURIComponent(table)}?page=${page}&pageSize=${pageSize}`,
+    ),
+  create: (table: string, body: Record<string, unknown>) =>
+    api.post<Record<string, unknown>>(`/api/data/${encodeURIComponent(table)}`, body),
+  update: (table: string, pk: string, body: Record<string, unknown>) =>
+    api.put<Record<string, unknown>>(
+      `/api/data/${encodeURIComponent(table)}/${encodeURIComponent(pk)}`,
+      body,
+    ),
+  remove: (table: string, pk: string) =>
+    api.delete<null>(`/api/data/${encodeURIComponent(table)}/${encodeURIComponent(pk)}`),
 }

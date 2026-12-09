@@ -74,7 +74,7 @@ impl DependencySource {
     /// `silent-boot = …` 等号右边的写法。
     fn silent_boot_spec(&self, database: Database, target: &Path) -> String {
         let features = format!(
-            "[\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"{}\"]",
+            "[\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"{}\"]",
             database.framework_feature()
         );
         match self {
@@ -340,7 +340,7 @@ mod tests {
         // 目录还不存在时算不出规范路径，退回到按字面算相对路径。
         assert_eq!(
             deps.silent_boot_spec(Database::Mysql, &target),
-            "{ path = \"../../crates/silent-boot\", default-features = false, features = [\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"mysql\"] }"
+            "{ path = \"../../crates/silent-boot\", default-features = false, features = [\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"mysql\"] }"
         );
         assert_eq!(
             deps.silent_spec(&target),

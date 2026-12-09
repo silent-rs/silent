@@ -25,6 +25,9 @@ cli = ["dep:clap"]
 auth = ["silent/security", "silent/session", "dep:sha2", "dep:getrandom", "dep:saysion"]
 # OIDC client：授权码流程 + PKCE，回调后签发本站令牌。
 oidc = ["auth", "dep:openidconnect"]
+# 通用数据管理：按库结构动态增删改查业务表（/api/data/*）。需要登录鉴权，故依赖 auth；
+# 表结构发现复用 codegen 的 sea-schema 发现逻辑。
+data-admin = ["auth", "codegen"]
 # `generate entity`：sea-orm-codegen 和库结构发现。只在开发时需要，默认不开。
 # 体积数据见 docs/m0-verification.md 的 V17。
 codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx"]

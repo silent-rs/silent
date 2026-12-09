@@ -65,6 +65,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/system/OnlineView.vue'),
         meta: { perm: 'system:online:list' },
       },
+      {
+        path: 'system/data',
+        name: 'system-data',
+        component: () => import('@/views/system/DataView.vue'),
+        meta: { perm: 'system:data:list' },
+      },
     ],
   },
 ]

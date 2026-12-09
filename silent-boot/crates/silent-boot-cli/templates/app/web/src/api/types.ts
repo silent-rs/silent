@@ -144,3 +144,18 @@ export interface OnlineUserItem {
   loginAt: string
   expiresAt: string
 }
+
+export interface DataColumn {
+  name: string
+  columnType: string
+  notNull: boolean
+  primaryKey: boolean
+  serverManaged: boolean
+}
+
+export interface DataTable {
+  name: string
+  autoIncrement: boolean
+  primaryKey: string[]
+  columns: DataColumn[]
+}

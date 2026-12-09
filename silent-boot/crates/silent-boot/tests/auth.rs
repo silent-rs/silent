@@ -898,3 +898,127 @@ async fn dict_config_log_and_online_flow() {
         .await;
     assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
 }
+#[cfg(feature = "data-admin")]
+#[tokio::test]
+async fn data_admin_crud_flow() {
+    use sea_orm::ConnectionTrait;
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    // 业务表：带审计列和软删除列（与脚手架约定一致）。
+    let db = app.state().db.db();
+    db.execute_unprepared(
+        "CREATE TABLE note (
+            id varchar NOT NULL PRIMARY KEY,
+            title varchar NOT NULL,
+            body text,
+            status tinyint NOT NULL DEFAULT 1,
+            created_by varchar,
+            updated_by varchar,
+            created_at datetime_text NOT NULL,
+            updated_at datetime_text NOT NULL,
+            deleted_at datetime_text
+        )",
+    )
+    .await
+    .expect("create note table");
+    create_role_with_perm(&app, "admin", "*:*:*").await;
+    create_user(&app, "mia", "mia-pass-123", Some("admin")).await;
+    let (_, body) = login(&app, "mia", "mia-pass-123").await;
+    let token = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    let auth = format!("Bearer {token}");
+    // 表清单：应包含 note，不包含系统表。
+    let res = TestClient::get("/api/data")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let tables: serde_json::Value = res.json().await;
+    let names: Vec<&str> = tables["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"note"), "{names:?}");
+    assert!(!names.contains(&"sys_user"), "系统表不应出现: {names:?}");
+    assert!(
+        !names.contains(&"seaql_migrations"),
+        "跟踪表不应出现: {names:?}"
+    );
+    // 系统表直接访问应 404。
+    let res = TestClient::get("/api/data/sys_user")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND, "{}", res.text().await);
+    // 新建行：审计列由服务端写，客户端传的 created_by 应被忽略。
+    let res = TestClient::post("/api/data/note")
+        .header("authorization", &auth)
+        .json(&json!({ "id": "n1", "title": "第一条", "body": "内容", "status": 1, "created_by": "hacker" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let created: serde_json::Value = res.json().await;
+    assert_eq!(created["data"]["title"], "第一条");
+    assert_ne!(
+        created["data"]["created_by"], "hacker",
+        "审计列不应接受客户端传值"
+    );
+    assert!(created["data"]["created_at"].is_string(), "{created}");
+    // 列表能查到。
+    let res = TestClient::get("/api/data/note")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let list: serde_json::Value = res.json().await;
+    assert_eq!(list["data"]["total"], 1, "{list}");
+    // 更新行。
+    let res = TestClient::put("/api/data/note/n1")
+        .header("authorization", &auth)
+        .json(&json!({ "title": "改标题" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let updated: serde_json::Value = res.json().await;
+    assert_eq!(updated["data"]["title"], "改标题");
+    // 详情。
+    let res = TestClient::get("/api/data/note/n1")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    // 删除（软删除）：列表应为空，详情应 404。
+    let res = TestClient::delete("/api/data/note/n1")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::get("/api/data/note")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    let list: serde_json::Value = res.json().await;
+    assert_eq!(list["data"]["total"], 0, "{list}");
+    let res = TestClient::get("/api/data/note/n1")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND, "{}", res.text().await);
+    // 无权限用户应 403。
+    create_role_with_perm(&app, "viewer", "article:list").await;
+    create_user(&app, "noah", "noah-pass-123", Some("viewer")).await;
+    let (_, body) = login(&app, "noah", "noah-pass-123").await;
+    let noah_token = body["data"]["accessToken"]
+        .as_str()
+        .expect("noah access")
+        .to_owned();
+    let res = TestClient::get("/api/data")
+        .header("authorization", format!("Bearer {noah_token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "{}", res.text().await);
+}

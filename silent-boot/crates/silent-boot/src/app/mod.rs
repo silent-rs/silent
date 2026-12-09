@@ -432,6 +432,14 @@ fn assemble(
         nodes.push(crate::auth::http::routes(service.clone()));
         nodes.push(crate::auth::admin::routes(service.clone()));
     }
+    #[cfg(feature = "data-admin")]
+    if let Some(service) = &auth_service {
+        let data_admin = Arc::new(crate::data_admin::DataAdminService::new(
+            service.db_connection(),
+            config.database.url.clone(),
+        ));
+        nodes.push(crate::data_admin::routes(data_admin));
+    }
     #[cfg(feature = "oidc")]
     if let (Some(client), Some(service)) = (&oidc_client, &auth_service) {
         nodes.push(crate::auth::oidc_http::routes(
