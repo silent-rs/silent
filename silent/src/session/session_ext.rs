@@ -1,6 +1,6 @@
 use crate::{Request, Response};
-use async_session::Session;
 use http_body::Body;
+use saysion::Session;
 use serde::de::DeserializeOwned;
 
 pub trait SessionExt {
@@ -49,7 +49,7 @@ impl<B: Body> SessionExt for Response<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_session::Session;
+    use saysion::Session;
 
     // ==================== Request SessionExt 测试 ====================
 

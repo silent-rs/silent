@@ -2,14 +2,14 @@ use crate::{
     CookieExt, Handler, MiddleWareHandler, Next, Request, Response, SilentError, StatusCode,
 };
 use async_lock::RwLock;
-use async_session::{MemoryStore, Session, SessionStore};
 use async_trait::async_trait;
 use cookie::{Cookie, CookieJar};
+use saysion::{MemoryStore, Session, SessionStore};
 use std::sync::Arc;
 
 pub struct SessionMiddleware<T>
 where
-    T: SessionStore,
+    T: SessionStore + Send + Sync + 'static,
 {
     pub session_store: Arc<RwLock<T>>,
 }
@@ -23,7 +23,7 @@ impl Default for SessionMiddleware<MemoryStore> {
 
 impl<T> SessionMiddleware<T>
 where
-    T: SessionStore,
+    T: SessionStore + Send + Sync + 'static,
 {
     pub fn new(session: T) -> Self {
         let session_store = Arc::new(RwLock::new(session));
@@ -34,7 +34,7 @@ where
 #[async_trait]
 impl<T> MiddleWareHandler for SessionMiddleware<T>
 where
-    T: SessionStore,
+    T: SessionStore + Send + Sync + 'static,
 {
     async fn handle(&self, mut req: Request, next: &Next) -> crate::Result<Response> {
         let mut cookies = req.cookies().clone();
@@ -111,8 +111,8 @@ mod tests {
     use super::*;
     use crate::handler::HandlerWrapper;
     use crate::session::session_ext::SessionExt;
-    use async_session::MemoryStore;
     use cookie::{Cookie, CookieJar};
+    use saysion::MemoryStore;
     use std::sync::Arc;
 
     // 辅助函数：创建用于测试的安全 Cookie（带 Secure 属性）

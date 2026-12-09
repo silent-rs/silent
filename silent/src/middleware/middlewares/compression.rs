@@ -222,10 +222,10 @@ impl MiddleWareHandler for Compression {
         if self.min_size > 0 {
             use http_body::Body;
             let hint = res.body.size_hint();
-            if let Some(upper) = hint.upper() {
-                if (upper as usize) < self.min_size {
-                    return Ok(res);
-                }
+            if let Some(upper) = hint.upper()
+                && (upper as usize) < self.min_size
+            {
+                return Ok(res);
             }
         }
 
