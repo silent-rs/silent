@@ -14,7 +14,9 @@ use silent::prelude::Route;
 use silent::testing::TestClient;
 use silent_boot::auth::CurrentUser;
 use silent_boot::auth::entity::{sys_menu, sys_role, sys_role_menu, sys_user, sys_user_role};
-use silent_boot::config::{AppConfig, AuthConfig, AutoApply, DatabaseConfig, MigrateConfig};
+use silent_boot::config::{
+    AppConfig, AuthConfig, AutoApply, DataAdminConfig, DatabaseConfig, MigrateConfig,
+};
 use silent_boot::prelude::*;
 
 /// 需要 `article:delete` 权限的接口：测 401/403。
@@ -903,7 +905,21 @@ async fn dict_config_log_and_online_flow() {
 async fn data_admin_crud_flow() {
     use sea_orm::ConnectionTrait;
     let dir = tempfile::tempdir().unwrap();
-    let app = build(dir.path()).await;
+    // 带中文名配置的构建：note 表和 title 列配中文名，其余回退英文名。
+    let mut cfg = config(dir.path());
+    cfg.data_admin = DataAdminConfig {
+        table_labels: [("note".to_owned(), "笔记".to_owned())]
+            .into_iter()
+            .collect(),
+        column_labels: [("note.title".to_owned(), "标题".to_owned())]
+            .into_iter()
+            .collect(),
+    };
+    let app = App::with_config(cfg)
+        .route(routes())
+        .build()
+        .await
+        .expect("build app");
     // 业务表：带审计列和软删除列（与脚手架约定一致）。
     let db = app.state().db.db();
     db.execute_unprepared(
@@ -947,6 +963,31 @@ async fn data_admin_crud_flow() {
     assert!(
         !names.contains(&"seaql_migrations"),
         "跟踪表不应出现: {names:?}"
+    );
+    // 中文名：配了的用中文名，没配的回退英文名。
+    let note = tables["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "note")
+        .expect("note table");
+    assert_eq!(note["label"], "笔记", "{note}");
+    let title_col = note["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "title")
+        .expect("title column");
+    assert_eq!(title_col["label"], "标题", "{title_col}");
+    let body_col = note["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "body")
+        .expect("body column");
+    assert_eq!(
+        body_col["label"], "body",
+        "没配中文名时回退英文名: {body_col}"
     );
     // 系统表直接访问应 404。
     let res = TestClient::get("/api/data/sys_user")

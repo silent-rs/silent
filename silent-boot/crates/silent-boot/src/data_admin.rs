@@ -61,11 +61,12 @@ const EXCLUDED_TABLES: &[&str] = &[
 /// 服务端写入、不接受客户端传值的列。
 const SERVER_MANAGED_COLUMNS: &[&str] = &["created_at", "updated_at", "created_by", "updated_by"];
 
-/// 数据管理服务：持有默认连接和数据库地址（结构发现用）。
+/// 数据管理服务：持有默认连接、数据库地址（结构发现用）和展示名配置。
 #[derive(Clone)]
 pub struct DataAdminService {
     db: DatabaseConnection,
     database_url: String,
+    labels: crate::config::DataAdminConfig,
 }
 
 impl std::fmt::Debug for DataAdminService {
@@ -75,9 +76,17 @@ impl std::fmt::Debug for DataAdminService {
 }
 
 impl DataAdminService {
-    /// 用默认连接和数据库地址建服务。
-    pub fn new(db: DatabaseConnection, database_url: String) -> Self {
-        Self { db, database_url }
+    /// 用默认连接、数据库地址和展示名配置建服务。
+    pub fn new(
+        db: DatabaseConnection,
+        database_url: String,
+        labels: crate::config::DataAdminConfig,
+    ) -> Self {
+        Self {
+            db,
+            database_url,
+            labels,
+        }
     }
 
     /// 全部可管理的表结构（已排除系统表与跟踪表）。
@@ -633,16 +642,19 @@ fn base64_encode(bytes: &[u8]) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct ColumnDto {
     pub name: String,
+    /// 展示名（中文名，配置里没配时等于列名）。
+    pub label: String,
     pub column_type: String,
     pub not_null: bool,
     pub primary_key: bool,
     pub server_managed: bool,
 }
 
-impl From<&ColumnInfo> for ColumnDto {
-    fn from(c: &ColumnInfo) -> Self {
+impl ColumnDto {
+    fn from_info(table: &str, c: &ColumnInfo, labels: &crate::config::DataAdminConfig) -> Self {
         Self {
             name: c.name.clone(),
+            label: labels.column_label(table, &c.name),
             column_type: format!("{:?}", c.r#type),
             not_null: c.not_null,
             primary_key: c.primary_key,
@@ -656,18 +668,25 @@ impl From<&ColumnInfo> for ColumnDto {
 #[serde(rename_all = "camelCase")]
 pub struct TableDto {
     pub name: String,
+    /// 展示名（中文名，配置里没配时等于表名）。
+    pub label: String,
     pub auto_increment: bool,
     pub primary_key: Vec<String>,
     pub columns: Vec<ColumnDto>,
 }
 
-impl From<&TableDef> for TableDto {
-    fn from(t: &TableDef) -> Self {
+impl TableDto {
+    fn from_def(t: &TableDef, labels: &crate::config::DataAdminConfig) -> Self {
         Self {
             name: t.name.clone(),
+            label: labels.table_label(&t.name),
             auto_increment: t.auto_increment,
             primary_key: primary_key_columns(t),
-            columns: t.columns.iter().map(ColumnDto::from).collect(),
+            columns: t
+                .columns
+                .iter()
+                .map(|c| ColumnDto::from_info(&t.name, c, labels))
+                .collect(),
         }
     }
 }
@@ -720,7 +739,12 @@ async fn list_tables(
 ) -> Result<Envelope<Vec<TableDto>>> {
     require_perm(&user, "system:data:list")?;
     let tables = service.list_tables().await?;
-    Ok(Envelope::ok(tables.iter().map(TableDto::from).collect()))
+    Ok(Envelope::ok(
+        tables
+            .iter()
+            .map(|t| TableDto::from_def(t, &service.labels))
+            .collect(),
+    ))
 }
 
 /// 行列表：`GET /api/data/<table>`。

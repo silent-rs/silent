@@ -437,6 +437,7 @@ fn assemble(
         let data_admin = Arc::new(crate::data_admin::DataAdminService::new(
             service.db_connection(),
             config.database.url.clone(),
+            config.data_admin.clone(),
         ));
         nodes.push(crate::data_admin::routes(data_admin));
     }

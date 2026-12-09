@@ -105,6 +105,8 @@ pub struct AppConfig {
     pub auth: AuthConfig,
     /// `[rbac]`。启用 `auth` feature 时生效。
     pub rbac: RbacConfig,
+    /// `[data_admin]`。启用 `data-admin` feature 时生效：通用数据管理的表/列中文名。
+    pub data_admin: DataAdminConfig,
 }
 
 /// `[app]`
@@ -491,6 +493,53 @@ impl RbacConfig {
     }
 }
 
+/// `[data_admin]`：通用数据管理的展示名。数据库本身不存注释（SQLite 没有列注释），
+/// 中文名在这里维护；没配的表/列回退到英文名。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DataAdminConfig {
+    /// 表名 -> 中文名，例如 `{ article = "文章" }`。
+    pub table_labels: std::collections::HashMap<String, String>,
+    /// `表名.列名` -> 中文名，例如 `{ "article.title" = "标题" }`。
+    pub column_labels: std::collections::HashMap<String, String>,
+}
+
+impl DataAdminConfig {
+    /// 表的展示名：配了中文名用中文名，没配用表名本身。
+    pub fn table_label(&self, table: &str) -> String {
+        self.table_labels
+            .get(table)
+            .cloned()
+            .unwrap_or_else(|| table.to_owned())
+    }
+
+    /// 列的展示名：配了中文名用中文名，没配用列名本身。
+    pub fn column_label(&self, table: &str, column: &str) -> String {
+        self.column_labels
+            .get(&format!("{table}.{column}"))
+            .cloned()
+            .unwrap_or_else(|| column.to_owned())
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        for key in self.table_labels.keys() {
+            if key.is_empty() {
+                return Err(ConfigError::Invalid(
+                    "data_admin.table_labels 的表名不能为空".to_owned(),
+                ));
+            }
+        }
+        for key in self.column_labels.keys() {
+            if !key.contains('.') {
+                return Err(ConfigError::Invalid(format!(
+                    "data_admin.column_labels 的键 {key:?} 应为「表名.列名」格式"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// 解析 `trusted_proxies` 的一项：单个 IP 或 CIDR（`10.0.0.0/8`）。返回规范化后的
 /// `(网络地址, 前缀长度)`，IP 不合法时是 `None`。IPv6 只支持单个地址和 `/128` 形式的前缀。
 pub fn parse_ip_or_cidr(text: &str) -> Option<(std::net::IpAddr, u32)> {
@@ -647,6 +696,7 @@ impl AppConfig {
         }
         self.auth.validate()?;
         self.rbac.validate()?;
+        self.data_admin.validate()?;
         Ok(())
     }
 

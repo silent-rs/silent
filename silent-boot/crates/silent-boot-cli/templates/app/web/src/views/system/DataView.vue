@@ -118,7 +118,10 @@ function displayValue(v: unknown): string {
             :class="{ 'bg-accent/60 font-medium': selectedTable?.name === t.name }"
             @click="selectTable(t)"
           >
-            <span>{{ t.name }}</span>
+            <span>
+              {{ t.label }}
+              <span v-if="t.label !== t.name" class="text-xs text-muted-foreground">（{{ t.name }}）</span>
+            </span>
             <span class="text-xs text-muted-foreground">
               {{ t.primaryKey.length ? t.primaryKey.join(', ') : '无主键' }}
             </span>
@@ -132,7 +135,10 @@ function displayValue(v: unknown): string {
       <div class="overflow-hidden rounded-lg border bg-card">
         <div class="flex items-center justify-between border-b bg-muted/50 px-4 py-2">
           <span class="text-sm font-medium">
-            {{ selectedTable ? selectedTable.name : '请选择左侧表' }}
+            {{ selectedTable ? selectedTable.label : '请选择左侧表' }}
+            <span v-if="selectedTable && selectedTable.label !== selectedTable.name" class="text-xs font-normal text-muted-foreground">
+              （{{ selectedTable.name }}）
+            </span>
           </span>
           <button
             v-if="selectedTable && hasPk && auth.hasPerm('system:data:create')"
@@ -147,7 +153,8 @@ function displayValue(v: unknown): string {
             <thead class="border-b bg-muted/50 text-left text-muted-foreground">
               <tr>
                 <th v-for="c in selectedTable.columns" :key="c.name" class="px-4 py-2 font-medium whitespace-nowrap">
-                  {{ c.name }}
+                  {{ c.label }}
+                  <span v-if="c.label !== c.name" class="text-xs font-normal text-muted-foreground">（{{ c.name }}）</span>
                 </th>
                 <th class="px-4 py-2 text-right font-medium">操作</th>
               </tr>
@@ -209,10 +216,10 @@ function displayValue(v: unknown): string {
 
     <div v-if="showCreate" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" @click.self="showCreate = false">
       <form class="max-h-[85vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-lg bg-card p-6" @submit.prevent="createMut.mutate()">
-        <h2 class="text-lg font-semibold">新建行（{{ selectedTable?.name }}）</h2>
+        <h2 class="text-lg font-semibold">新建行（{{ selectedTable?.label }}）</h2>
         <div v-for="c in writableColumns" :key="c.name" class="space-y-1">
           <label class="text-xs text-muted-foreground">
-            {{ c.name }}（{{ c.columnType }}）{{ c.notNull ? ' *' : '' }}
+            {{ c.label }}（{{ c.name }}，{{ c.columnType }}）{{ c.notNull ? ' *' : '' }}
           </label>
           <input
             v-model="createForm[c.name]"
@@ -229,10 +236,10 @@ function displayValue(v: unknown): string {
 
     <div v-if="editingPk" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" @click.self="editingPk = null">
       <form class="max-h-[85vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-lg bg-card p-6" @submit.prevent="updateMut.mutate()">
-        <h2 class="text-lg font-semibold">编辑行（{{ selectedTable?.name }}）</h2>
+        <h2 class="text-lg font-semibold">编辑行（{{ selectedTable?.label }}）</h2>
         <div v-for="c in writableColumns" :key="c.name" class="space-y-1">
           <label class="text-xs text-muted-foreground">
-            {{ c.name }}（{{ c.columnType }}）{{ c.primaryKey ? '（主键，不可改）' : '' }}
+            {{ c.label }}（{{ c.name }}，{{ c.columnType }}）{{ c.primaryKey ? '（主键，不可改）' : '' }}
           </label>
           <input
             v-model="editForm[c.name]"

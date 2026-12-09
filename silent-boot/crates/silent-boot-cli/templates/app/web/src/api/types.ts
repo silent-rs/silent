@@ -147,6 +147,7 @@ export interface OnlineUserItem {
 
 export interface DataColumn {
   name: string
+  label: string
   columnType: string
   notNull: boolean
   primaryKey: boolean
@@ -155,6 +156,7 @@ export interface DataColumn {
 
 export interface DataTable {
   name: string
+  label: string
   autoIncrement: boolean
   primaryKey: string[]
   columns: DataColumn[]
