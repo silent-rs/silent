@@ -97,7 +97,10 @@ impl MiddleWareHandler for Auth {
             return next.call(req).await;
         }
         self.maybe_poll_version().await;
-        let Some(plain) = extract_access_token(&req, &self.service.config().cookie_name) else {
+        // 优先从 Session 取令牌（浏览器登录态），取不到再走 Bearer / 令牌 Cookie（API 客户端）。
+        let plain = super::session::access_token_from_session(&req)
+            .or_else(|| extract_access_token(&req, &self.service.config().cookie_name));
+        let Some(plain) = plain else {
             return Ok(unauthorized_response());
         };
         match self.service.current_user(&plain).await {

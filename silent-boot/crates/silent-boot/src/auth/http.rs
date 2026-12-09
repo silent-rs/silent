@@ -94,38 +94,47 @@ pub fn routes(service: Arc<AuthService>) -> Route {
 
 /// 登录：`POST /api/auth/login`。成功返回令牌对（响应体 + Cookie）。
 async fn login(
-    req: Request,
+    mut req: Request,
     (State(service), ValidatedJson(input)): (State<Arc<AuthService>>, ValidatedJson<LoginDto>),
 ) -> Result<Response> {
     let ctx = request_context(&service, &req);
     let outcome = service
         .login(&input.username, &input.password, &ctx)
         .await?;
+    super::session::store_login_session(&mut req, &outcome.user.user_id, &outcome.tokens);
     Ok(token_response(&service, &outcome.tokens, &req))
 }
 
 /// 刷新：`POST /api/auth/refresh`。用 refresh 令牌换一对新令牌（旧 refresh 立即撤销）。
-async fn refresh(req: Request, State(service): State<Arc<AuthService>>) -> Result<Response> {
+async fn refresh(mut req: Request, State(service): State<Arc<AuthService>>) -> Result<Response> {
     let cookie_name = service.config().refresh_cookie_name.clone();
-    let Some(plain) = extract_refresh_token(&req, &cookie_name) else {
+    let plain = super::session::refresh_token_from_session(&req)
+        .or_else(|| extract_refresh_token(&req, &cookie_name));
+    let Some(plain) = plain else {
         return Ok(unauthorized());
     };
     let ctx = request_context(&service, &req);
     match service.refresh(&plain, &ctx).await? {
-        Some(outcome) => Ok(token_response(&service, &outcome.tokens, &req)),
+        Some(outcome) => {
+            super::session::store_login_session(&mut req, &outcome.user.user_id, &outcome.tokens);
+            Ok(token_response(&service, &outcome.tokens, &req))
+        }
         None => Ok(unauthorized()),
     }
 }
 
 /// 登出：`POST /api/auth/logout`。撤销两个令牌并清 Cookie。需要登录（中间件已拦）。
 async fn logout(
-    req: Request,
+    mut req: Request,
     (State(service), user): (State<Arc<AuthService>>, CurrentUser),
 ) -> Result<Response> {
     let access_cookie = service.config().cookie_name.clone();
     let refresh_cookie = service.config().refresh_cookie_name.clone();
-    let access_plain = extract_access_token(&req, &access_cookie);
-    let refresh_plain = extract_refresh_token(&req, &refresh_cookie);
+    let access_plain = super::session::access_token_from_session(&req)
+        .or_else(|| extract_access_token(&req, &access_cookie));
+    let refresh_plain = super::session::refresh_token_from_session(&req)
+        .or_else(|| extract_refresh_token(&req, &refresh_cookie));
+    super::session::destroy_session(&mut req);
     service
         .logout(access_plain.as_deref(), refresh_plain.as_deref())
         .await?;

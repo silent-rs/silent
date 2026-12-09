@@ -22,7 +22,7 @@ openapi = ["dep:silent-openapi", "dep:utoipa"]
 # 命令行解析和 `migrate` 子命令。生产镜像里的迁移 Job 也要用它，所以默认开启。
 cli = ["dep:clap"]
 # 认证与 RBAC：argon2 密码、Cookie 支持、令牌哈希存储。系统表由框架迁移创建（见 docs/design.md §7）。
-auth = ["silent/security", "dep:sha2", "dep:getrandom"]
+auth = ["silent/security", "silent/session", "dep:sha2", "dep:getrandom", "dep:saysion"]
 # OIDC client：授权码流程 + PKCE，回调后签发本站令牌。
 oidc = ["auth", "dep:openidconnect"]
 # `generate entity`：sea-orm-codegen 和库结构发现。只在开发时需要，默认不开。
@@ -55,6 +55,7 @@ clap = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 openidconnect = { workspace = true, optional = true }
+saysion = { version = "0.1", optional = true }
 sea-orm-codegen = { workspace = true, optional = true }
 sea-schema = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }

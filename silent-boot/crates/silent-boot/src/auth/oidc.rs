@@ -161,7 +161,7 @@ impl OidcClient {
         nonce_plain: &str,
         verifier_plain: &str,
         ctx: &RequestContext,
-    ) -> AppResult<TokenPair> {
+    ) -> AppResult<(String, TokenPair)> {
         let client = self.client(false).await?;
         let token_response = match self.exchange(&client, code, verifier_plain).await {
             Ok(response) => response,
@@ -228,9 +228,11 @@ impl OidcClient {
         let user_id = self
             .find_or_provision_user(db, &subject, email.as_deref(), nickname.as_deref())
             .await?;
-        auth.tokens()
+        let tokens = auth
+            .tokens()
             .issue(&user_id, ctx.ip.as_deref(), ctx.user_agent.as_deref())
-            .await
+            .await?;
+        Ok((user_id, tokens))
     }
 
     async fn exchange(

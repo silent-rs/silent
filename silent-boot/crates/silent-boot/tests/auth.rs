@@ -513,3 +513,58 @@ async fn cookie_login_works_without_bearer() {
         .await;
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn session_cookie_keeps_login_state_without_bearer_or_token_cookie() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_user(&app, "heidi", "heidi-pass-1", None).await;
+
+    // 登录：响应扩展的 CookieJar 里应有 Session Cookie。
+    // TestClient 不走协议层转换（CookieJar -> Set-Cookie 头只在服务端做），
+    // 所以直接调 router 拿原始 Response，从扩展里取。
+    let mut login_req = silent::Request::empty();
+    *login_req.method_mut() = silent::Method::POST;
+    *login_req.uri_mut() = "/api/auth/login".parse().unwrap();
+    login_req
+        .headers_mut()
+        .insert("content-type", "application/json".parse().unwrap());
+    login_req.replace_body(silent::prelude::ReqBody::Once(
+        serde_json::to_vec(&json!({ "username": "heidi", "password": "heidi-pass-1" }))
+            .unwrap()
+            .into(),
+    ));
+    login_req.set_remote("127.0.0.1:0".parse().unwrap());
+    let login_res = silent::Handler::call(app.router(), login_req)
+        .await
+        .expect("login handler");
+    assert_eq!(login_res.status(), StatusCode::OK);
+    let jar = login_res
+        .extensions()
+        .get::<silent::prelude::CookieJar>()
+        .expect("response should carry CookieJar");
+    let session_cookie = jar
+        .get("silent-web-session")
+        .expect("登录响应应带 Session Cookie")
+        .value()
+        .to_owned();
+
+    // 只带 Session Cookie（无 Bearer、无令牌 Cookie）访问受保护接口：应成功。
+    let res = TestClient::get("/api/articles")
+        .header("cookie", format!("silent-web-session={session_cookie}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+
+    // 登出后 Session 销毁：再带同一个 Session Cookie 应 401。
+    let res = TestClient::post("/api/auth/logout")
+        .header("cookie", format!("silent-web-session={session_cookie}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::get("/api/articles")
+        .header("cookie", format!("silent-web-session={session_cookie}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}

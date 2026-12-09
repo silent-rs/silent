@@ -399,6 +399,18 @@ fn assemble(
         .hook(Timeout::new(Duration::from(config.server.request_timeout)));
     #[cfg(feature = "compression")]
     let root = root.hook(silent::middlewares::Compression::default());
+    // Session 中间件挂在最前面（hook_first）：Auth 中间件要读 Session 里的登录态，
+    // 必须在它之前执行。Session 加载失败走 Silent 默认响应（500 级别），可接受。
+    #[cfg(feature = "auth")]
+    let mut root = root;
+    #[cfg(feature = "auth")]
+    if auth_service.is_some() {
+        // 顺序：CookieMiddleware（填充 CookieJar）→ SessionMiddleware → Auth。
+        // 两者都用 hook_first，后调用的在前，所以先挂 Session 再挂 Cookie。
+        // 服务端建路由树时也会自动挂 Cookie，但显式挂上后 TestClient 里也能测 Session。
+        root.set_session_store(saysion::MemoryStore::new());
+        root.check_cookie();
+    }
     // 认证中间件在错误处理里面：401 响应自己就是包络，不需要再过 ErrorHandler。
     #[cfg(feature = "auth")]
     let root = if let Some(service) = &auth_service {

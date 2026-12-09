@@ -104,7 +104,7 @@ type CallbackArgs = (
 /// 回调：比对 state，换码验签，签发本站令牌，跳回前端。
 #[cfg(feature = "oidc")]
 async fn callback(
-    req: Request,
+    mut req: Request,
     ((State(oidc), State(auth)), Query(query)): CallbackArgs,
 ) -> Result<Response> {
     let (secure, same_site) = cookie_attrs(&auth, &req);
@@ -144,16 +144,17 @@ async fn callback(
     }
     let ctx = request_context(&auth, &req);
     let db = auth_db(&auth);
-    let tokens = match oidc
+    let (user_id, tokens) = match oidc
         .callback(&auth, &db, code, &nonce_plain, &verifier_plain, &ctx)
         .await
     {
-        Ok(tokens) => tokens,
+        Ok(pair) => pair,
         Err(e) => {
             tracing::warn!(error = %e, "OIDC 回调处理失败");
             return Ok(fail_response("callback_failed"));
         }
     };
+    super::session::store_login_session(&mut req, &user_id, &tokens);
     let mut res = Response::redirect(&redirect_target)?;
     let access_max_age = (tokens.access_expires_at - chrono::Local::now().naive_local())
         .num_seconds()
