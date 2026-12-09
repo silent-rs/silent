@@ -15,12 +15,11 @@ fn download_swagger_ui() {
 
     // 如果已下载则跳过
     let marker = swagger_dir.join(".version");
-    if marker.exists() {
-        if let Ok(v) = fs::read_to_string(&marker) {
-            if v.trim() == SWAGGER_UI_VERSION {
-                return;
-            }
-        }
+    if marker.exists()
+        && let Ok(v) = fs::read_to_string(&marker)
+        && v.trim() == SWAGGER_UI_VERSION
+    {
+        return;
     }
 
     fs::create_dir_all(&swagger_dir).expect("无法创建 swagger-ui 目录");
