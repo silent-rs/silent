@@ -737,3 +737,164 @@ async fn write_operations_are_logged_reads_are_not() {
     assert_eq!(log.module.as_deref(), Some("system"));
     assert!(log.duration_ms.unwrap_or(-1) >= 0);
 }
+#[tokio::test]
+async fn dict_config_log_and_online_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_role_with_perm(&app, "admin", "*:*:*").await;
+    create_user(&app, "kate", "kate-pass-123", Some("admin")).await;
+    let (_, body) = login(&app, "kate", "kate-pass-123").await;
+    let token = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    let auth = format!("Bearer {token}");
+    // 字典类型：建、重复编码 409、列表。
+    let res = TestClient::post("/api/system/dict")
+        .header("authorization", &auth)
+        .json(&json!({ "name": "性别", "dictType": "sys_user_sex" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let dict_type: serde_json::Value = res.json().await;
+    let dict_type_id = dict_type["data"]["id"]
+        .as_str()
+        .expect("dict type id")
+        .to_owned();
+    let res = TestClient::post("/api/system/dict")
+        .header("authorization", &auth)
+        .json(&json!({ "name": "性别2", "dictType": "sys_user_sex" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT, "{}", res.text().await);
+    // 字典数据：建、按类型列表、更新、删除。
+    let res = TestClient::post("/api/system/dict/data")
+        .header("authorization", &auth)
+        .json(&json!({ "dictType": "sys_user_sex", "label": "男", "value": "1", "sort": 1 }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let dict_data: serde_json::Value = res.json().await;
+    let dict_data_id = dict_data["data"]["id"]
+        .as_str()
+        .expect("dict data id")
+        .to_owned();
+    let res = TestClient::get("/api/system/dict/data?dictType=sys_user_sex")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let list: serde_json::Value = res.json().await;
+    assert_eq!(list["data"].as_array().unwrap().len(), 1, "{list}");
+    let res = TestClient::put(&format!("/api/system/dict/data/{dict_data_id}"))
+        .header("authorization", &auth)
+        .json(&json!({ "label": "男性" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let updated: serde_json::Value = res.json().await;
+    assert_eq!(updated["data"]["label"], "男性");
+    // 不存在的字典类型下建数据应 400。
+    let res = TestClient::post("/api/system/dict/data")
+        .header("authorization", &auth)
+        .json(&json!({ "dictType": "no_such_type", "label": "x", "value": "y" }))
+        .send(app.router())
+        .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_REQUEST,
+        "{}",
+        res.text().await
+    );
+    // 参数：建、重复键 409、更新、删除。
+    let res = TestClient::post("/api/system/config")
+        .header("authorization", &auth)
+        .json(&json!({ "configKey": "site.name", "configValue": "demo" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let config: serde_json::Value = res.json().await;
+    let config_id = config["data"]["id"].as_str().expect("config id").to_owned();
+    let res = TestClient::post("/api/system/config")
+        .header("authorization", &auth)
+        .json(&json!({ "configKey": "site.name", "configValue": "other" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT, "{}", res.text().await);
+    let res = TestClient::put(&format!("/api/system/config/{config_id}"))
+        .header("authorization", &auth)
+        .json(&json!({ "configValue": "demo2" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    // 日志查询：操作日志应能查到刚才的写操作，登录日志应有 kate 的成功记录。
+    let res = TestClient::get("/api/system/log/operation?keyword=kate")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let op_logs: serde_json::Value = res.json().await;
+    assert!(
+        op_logs["data"]["total"].as_u64().unwrap_or(0) >= 1,
+        "{op_logs}"
+    );
+    let res = TestClient::get("/api/system/log/login?keyword=kate")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let login_logs: serde_json::Value = res.json().await;
+    assert!(
+        login_logs["data"]["total"].as_u64().unwrap_or(0) >= 1,
+        "{login_logs}"
+    );
+    // 在线用户：kate 应在列表里；强制下线后其令牌失效。
+    let res = TestClient::get("/api/system/online")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let online: serde_json::Value = res.json().await;
+    let kate_id = online["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "kate")
+        .expect("kate online")["userId"]
+        .as_str()
+        .expect("kate id")
+        .to_owned();
+    let res = TestClient::post(&format!("/api/system/online/{kate_id}/force-logout"))
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // 删除字典数据与参数（用另一个管理员账号，kate 已被强制下线）。
+    create_user(&app, "leo", "leo-pass-123", Some("admin")).await;
+    let (_, body) = login(&app, "leo", "leo-pass-123").await;
+    let leo_token = body["data"]["accessToken"]
+        .as_str()
+        .expect("leo access")
+        .to_owned();
+    let auth = format!("Bearer {leo_token}");
+    let res = TestClient::delete(&format!("/api/system/dict/data/{dict_data_id}"))
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::delete(&format!("/api/system/config/{config_id}"))
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::delete(&format!("/api/system/dict/{dict_type_id}"))
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+}

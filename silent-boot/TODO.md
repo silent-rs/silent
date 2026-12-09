@@ -65,3 +65,4 @@
 8. [x] 管理前端基座：Vue 3 + Vite + shadcn 风格（Tailwind CSS 变量）、登录页（密码 + OIDC 入口）、主布局、动态菜单（`sys_menu` 组树，空时回退内置菜单）、系统管理四页（用户/角色/菜单/组，含新建/编辑/删除/分配弹窗）；请求层带 Session Cookie、401 用 refresh 重试一次；Vite 开发服务器代理 `/api`（D5）。源码在 `examples/demo/web/`，构建产物 `web/dist/` 由 rust-embed 嵌入；脚手架模板同步在 `crates/silent-boot-cli/templates/app/web/`
 9. [x] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通、版本失效；OIDC mock IdP 全流程
 10. [x] OIDC client（`oidc` feature）：授权码 + PKCE、发现文档缓存、ID Token 验签、自动建用户
+11. [x] 系统数据管理：字典类型/数据、参数的 CRUD，操作日志与登录日志查询，在线用户列表与强制下线（权限码 `system:dict:*`、`system:config:*`、`system:log:list`、`system:online:*`）；前端新增字典、参数、日志、在线用户四页

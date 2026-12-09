@@ -1,16 +1,24 @@
-//! 管理接口：用户、角色、菜单、部门的 CRUD 与授权。挂在 `/api/system` 下。
+//! 管理接口：用户、角色、菜单、组、字典、参数、日志、在线用户的 CRUD 与授权。挂在 `/api/system` 下。
 //!
 //! 权限码沿用 `system:<资源>:<动作>` 风格（见 `docs/design.md` §7.1）：
 //! - 用户：`system:user:list/create/update/delete/assign/reset-password/force-logout`
 //! - 角色：`system:role:list/create/update/delete/assign`
 //! - 菜单：`system:menu:list/create/update/delete`
 //! - 组：`system:group:list/create/update/delete`
+//! - 字典：`system:dict:list/create/update/delete`
+//! - 参数：`system:config:list/create/update/delete`
+//! - 日志：`system:log:list`（操作日志与登录日志共用）
+//! - 在线用户：`system:online:list`、`system:online:force-logout`
 //!
-//! 授权变更（分配角色/菜单/部门、改角色）由 service 层递增 `rbac_version`，
+//! 授权变更（分配角色/菜单/组、改角色）由 service 层递增 `rbac_version`，
 //! 其他节点在轮询间隔内感知（§7.4）。
-use super::entity::{sys_group, sys_menu, sys_role, sys_user};
+use super::entity::{
+    sys_config, sys_dict_data, sys_dict_type, sys_group, sys_login_log, sys_menu,
+    sys_operation_log, sys_role, sys_user, sys_user_token,
+};
 use super::service::{
-    AuthService, GroupPatch, MenuPatch, NewGroup, NewMenu, NewRole, NewUser, RolePatch, UserPatch,
+    AuthService, ConfigPatch, DictDataPatch, DictTypePatch, GroupPatch, MenuPatch, NewConfig,
+    NewDictData, NewDictType, NewGroup, NewMenu, NewRole, NewUser, RolePatch, UserPatch,
 };
 use super::user::CurrentUser;
 use crate::web::Created;
@@ -285,7 +293,255 @@ pub struct UpdateGroupDto {
     pub status: Option<i8>,
 }
 
-/// `/api/system` 路由：用户、角色、菜单、部门管理。
+/// 字典类型视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictTypeDto {
+    pub id: String,
+    pub name: String,
+    pub dict_type: String,
+    pub status: i8,
+    pub remark: Option<String>,
+}
+impl From<&sys_dict_type::Model> for DictTypeDto {
+    fn from(m: &sys_dict_type::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            dict_type: m.dict_type.clone(),
+            status: m.status,
+            remark: m.remark.clone(),
+        }
+    }
+}
+
+/// 创建字典类型请求。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDictTypeDto {
+    #[validate(length(min = 1, max = 64))]
+    pub name: String,
+    #[validate(length(min = 1, max = 64))]
+    pub dict_type: String,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+
+/// 更新字典类型请求（类型编码不允许改）。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDictTypeDto {
+    pub name: Option<String>,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+
+/// 字典数据视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictDataDto {
+    pub id: String,
+    pub dict_type: String,
+    pub label: String,
+    pub value: String,
+    pub sort: i32,
+    pub status: i8,
+    pub remark: Option<String>,
+}
+impl From<&sys_dict_data::Model> for DictDataDto {
+    fn from(m: &sys_dict_data::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            dict_type: m.dict_type.clone(),
+            label: m.label.clone(),
+            value: m.value.clone(),
+            sort: m.sort,
+            status: m.status,
+            remark: m.remark.clone(),
+        }
+    }
+}
+
+/// 创建字典数据请求。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDictDataDto {
+    #[validate(length(min = 1, max = 64))]
+    pub dict_type: String,
+    #[validate(length(min = 1, max = 128))]
+    pub label: String,
+    #[validate(length(min = 1, max = 128))]
+    pub value: String,
+    pub sort: Option<i32>,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+
+/// 更新字典数据请求（所属类型不允许改）。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDictDataDto {
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub sort: Option<i32>,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+
+/// 参数视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigDto {
+    pub id: String,
+    pub config_key: String,
+    pub config_value: String,
+    pub is_builtin: i8,
+    pub remark: Option<String>,
+}
+impl From<&sys_config::Model> for ConfigDto {
+    fn from(m: &sys_config::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            config_key: m.config_key.clone(),
+            config_value: m.config_value.clone(),
+            is_builtin: m.is_builtin,
+            remark: m.remark.clone(),
+        }
+    }
+}
+
+/// 创建参数请求。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateConfigDto {
+    #[validate(length(min = 1, max = 128))]
+    pub config_key: String,
+    #[validate(length(min = 1, max = 4096))]
+    pub config_value: String,
+    pub is_builtin: Option<i8>,
+    pub remark: Option<String>,
+}
+
+/// 更新参数请求（参数键不允许改）。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateConfigDto {
+    pub config_value: Option<String>,
+    pub remark: Option<String>,
+}
+
+/// 操作日志视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationLogDto {
+    pub id: String,
+    pub user_id: Option<String>,
+    pub username: Option<String>,
+    pub module: Option<String>,
+    pub operation: Option<String>,
+    pub method: Option<String>,
+    pub path: Option<String>,
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub trace_id: Option<String>,
+    pub result: String,
+    pub error_message: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub created_at: NaiveDateTime,
+}
+impl From<&sys_operation_log::Model> for OperationLogDto {
+    fn from(m: &sys_operation_log::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            user_id: m.user_id.clone(),
+            username: m.username.clone(),
+            module: m.module.clone(),
+            operation: m.operation.clone(),
+            method: m.method.clone(),
+            path: m.path.clone(),
+            ip: m.ip.clone(),
+            user_agent: m.user_agent.clone(),
+            trace_id: m.trace_id.clone(),
+            result: m.result.clone(),
+            error_message: m.error_message.clone(),
+            duration_ms: m.duration_ms,
+            created_at: m.created_at,
+        }
+    }
+}
+
+/// 登录日志视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginLogDto {
+    pub id: String,
+    pub user_id: Option<String>,
+    pub username: Option<String>,
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub trace_id: Option<String>,
+    pub result: String,
+    pub error_message: Option<String>,
+    pub created_at: NaiveDateTime,
+}
+impl From<&sys_login_log::Model> for LoginLogDto {
+    fn from(m: &sys_login_log::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            user_id: m.user_id.clone(),
+            username: m.username.clone(),
+            ip: m.ip.clone(),
+            user_agent: m.user_agent.clone(),
+            trace_id: m.trace_id.clone(),
+            result: m.result.clone(),
+            error_message: m.error_message.clone(),
+            created_at: m.created_at,
+        }
+    }
+}
+
+/// 日志列表查询参数。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct LogQueryDto {
+    /// 关键字（操作日志匹配用户名/模块/路径，登录日志匹配用户名）。
+    pub keyword: Option<String>,
+}
+
+/// 字典数据列表查询参数。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct DictDataQueryDto {
+    /// 字典类型编码。
+    #[validate(length(min = 1, max = 64))]
+    pub dict_type: String,
+}
+
+/// 在线用户视图（按用户聚合，取最近一次登录的令牌行）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineUserDto {
+    pub user_id: String,
+    pub username: String,
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub login_at: NaiveDateTime,
+    pub expires_at: NaiveDateTime,
+}
+impl From<&(sys_user_token::Model, String)> for OnlineUserDto {
+    fn from((row, username): &(sys_user_token::Model, String)) -> Self {
+        Self {
+            user_id: row.user_id.clone(),
+            username: username.clone(),
+            ip: row.ip.clone(),
+            user_agent: row.user_agent.clone(),
+            login_at: row.created_at,
+            expires_at: row.expires_at,
+        }
+    }
+}
+
+/// `/api/system` 路由：用户、角色、菜单、组、字典、参数、日志、在线用户管理。
 pub fn routes(service: Arc<AuthService>) -> Route {
     Route::new("api")
         .append(
@@ -321,6 +577,43 @@ pub fn routes(service: Arc<AuthService>) -> Route {
                         .get(list_groups)
                         .post(create_group)
                         .append(Route::new("<id>").put(update_group).delete(delete_group)),
+                )
+                .append(
+                    Route::new("dict")
+                        .get(list_dict_types)
+                        .post(create_dict_type)
+                        .append(
+                            Route::new("<id>")
+                                .put(update_dict_type)
+                                .delete(delete_dict_type),
+                        )
+                        .append(
+                            Route::new("data")
+                                .get(list_dict_data)
+                                .post(create_dict_data)
+                                .append(
+                                    Route::new("<id>")
+                                        .put(update_dict_data)
+                                        .delete(delete_dict_data),
+                                ),
+                        ),
+                )
+                .append(
+                    Route::new("config")
+                        .get(list_configs)
+                        .post(create_config)
+                        .append(Route::new("<id>").put(update_config).delete(delete_config)),
+                )
+                .append(
+                    Route::new("log")
+                        .append(Route::new("operation").get(list_operation_logs))
+                        .append(Route::new("login").get(list_login_logs)),
+                )
+                .append(
+                    Route::new("online").get(list_online_users).append(
+                        Route::new("<user_id>")
+                            .append(Route::new("force-logout").post(force_logout_online)),
+                    ),
                 ),
         )
         .with_state(service)
@@ -702,5 +995,275 @@ async fn delete_group(
 ) -> Result<Envelope<serde_json::Value>> {
     user.require("system:group:delete")?;
     service.delete_group(&id, &user.user_id).await?;
+    Ok(Envelope::ok(serde_json::Value::Null))
+}
+
+// ---------- 字典 ----------
+
+async fn list_dict_types(
+    (State(service), user): (State<Arc<AuthService>>, CurrentUser),
+) -> Result<Envelope<Vec<DictTypeDto>>> {
+    user.require("system:dict:list")?;
+    let types = service.list_dict_types().await?;
+    Ok(Envelope::ok(types.iter().map(DictTypeDto::from).collect()))
+}
+
+async fn create_dict_type(
+    (State(service), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        ValidatedJson<CreateDictTypeDto>,
+        CurrentUser,
+    ),
+) -> Result<Created<DictTypeDto>> {
+    user.require("system:dict:create")?;
+    let model = service
+        .create_dict_type(
+            &NewDictType {
+                name: input.name.clone(),
+                dict_type: input.dict_type.clone(),
+                status: input.status.unwrap_or(1),
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Created(Envelope::created(DictTypeDto::from(&model))))
+}
+
+async fn update_dict_type(
+    (State(service), silent::extractor::Path(id), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        ValidatedJson<UpdateDictTypeDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<DictTypeDto>> {
+    user.require("system:dict:update")?;
+    let model = service
+        .update_dict_type(
+            &id,
+            &DictTypePatch {
+                name: input.name.clone(),
+                status: input.status,
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Envelope::ok(DictTypeDto::from(&model)))
+}
+
+async fn delete_dict_type(
+    (State(service), silent::extractor::Path(id), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("system:dict:delete")?;
+    service.delete_dict_type(&id, &user.user_id).await?;
+    Ok(Envelope::ok(serde_json::Value::Null))
+}
+
+async fn list_dict_data(
+    (State(service), ValidatedQuery(query), user): (
+        State<Arc<AuthService>>,
+        ValidatedQuery<DictDataQueryDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<Vec<DictDataDto>>> {
+    user.require("system:dict:list")?;
+    let rows = service.list_dict_data(&query.dict_type).await?;
+    Ok(Envelope::ok(rows.iter().map(DictDataDto::from).collect()))
+}
+
+async fn create_dict_data(
+    (State(service), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        ValidatedJson<CreateDictDataDto>,
+        CurrentUser,
+    ),
+) -> Result<Created<DictDataDto>> {
+    user.require("system:dict:create")?;
+    let model = service
+        .create_dict_data(
+            &NewDictData {
+                dict_type: input.dict_type.clone(),
+                label: input.label.clone(),
+                value: input.value.clone(),
+                sort: input.sort.unwrap_or(0),
+                status: input.status.unwrap_or(1),
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Created(Envelope::created(DictDataDto::from(&model))))
+}
+
+async fn update_dict_data(
+    (State(service), silent::extractor::Path(id), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        ValidatedJson<UpdateDictDataDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<DictDataDto>> {
+    user.require("system:dict:update")?;
+    let model = service
+        .update_dict_data(
+            &id,
+            &DictDataPatch {
+                label: input.label.clone(),
+                value: input.value.clone(),
+                sort: input.sort,
+                status: input.status,
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Envelope::ok(DictDataDto::from(&model)))
+}
+
+async fn delete_dict_data(
+    (State(service), silent::extractor::Path(id), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("system:dict:delete")?;
+    service.delete_dict_data(&id, &user.user_id).await?;
+    Ok(Envelope::ok(serde_json::Value::Null))
+}
+
+// ---------- 参数 ----------
+
+async fn list_configs(
+    (State(service), user): (State<Arc<AuthService>>, CurrentUser),
+) -> Result<Envelope<Vec<ConfigDto>>> {
+    user.require("system:config:list")?;
+    let rows = service.list_configs().await?;
+    Ok(Envelope::ok(rows.iter().map(ConfigDto::from).collect()))
+}
+
+async fn create_config(
+    (State(service), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        ValidatedJson<CreateConfigDto>,
+        CurrentUser,
+    ),
+) -> Result<Created<ConfigDto>> {
+    user.require("system:config:create")?;
+    let model = service
+        .create_config(
+            &NewConfig {
+                config_key: input.config_key.clone(),
+                config_value: input.config_value.clone(),
+                is_builtin: input.is_builtin.unwrap_or(0),
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Created(Envelope::created(ConfigDto::from(&model))))
+}
+
+async fn update_config(
+    (State(service), silent::extractor::Path(id), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        ValidatedJson<UpdateConfigDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<ConfigDto>> {
+    user.require("system:config:update")?;
+    let model = service
+        .update_config(
+            &id,
+            &ConfigPatch {
+                config_value: input.config_value.clone(),
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Envelope::ok(ConfigDto::from(&model)))
+}
+
+async fn delete_config(
+    (State(service), silent::extractor::Path(id), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("system:config:delete")?;
+    service.delete_config(&id, &user.user_id).await?;
+    Ok(Envelope::ok(serde_json::Value::Null))
+}
+
+// ---------- 日志（只读） ----------
+
+async fn list_operation_logs(
+    (State(service), page, ValidatedQuery(query), user): (
+        State<Arc<AuthService>>,
+        Page,
+        ValidatedQuery<LogQueryDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<PageResult<OperationLogDto>>> {
+    user.require("system:log:list")?;
+    let result = service
+        .list_operation_logs(query.keyword.as_deref(), &page.0)
+        .await?;
+    Ok(Envelope::ok(PageResult {
+        page: result.page,
+        page_size: result.page_size,
+        total: result.total,
+        items: result.items.iter().map(OperationLogDto::from).collect(),
+    }))
+}
+
+async fn list_login_logs(
+    (State(service), page, ValidatedQuery(query), user): (
+        State<Arc<AuthService>>,
+        Page,
+        ValidatedQuery<LogQueryDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<PageResult<LoginLogDto>>> {
+    user.require("system:log:list")?;
+    let result = service
+        .list_login_logs(query.keyword.as_deref(), &page.0)
+        .await?;
+    Ok(Envelope::ok(PageResult {
+        page: result.page,
+        page_size: result.page_size,
+        total: result.total,
+        items: result.items.iter().map(LoginLogDto::from).collect(),
+    }))
+}
+
+// ---------- 在线用户 ----------
+
+async fn list_online_users(
+    (State(service), user): (State<Arc<AuthService>>, CurrentUser),
+) -> Result<Envelope<Vec<OnlineUserDto>>> {
+    user.require("system:online:list")?;
+    let rows = service.list_online_users().await?;
+    Ok(Envelope::ok(rows.iter().map(OnlineUserDto::from).collect()))
+}
+
+async fn force_logout_online(
+    (State(service), silent::extractor::Path(user_id), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("system:online:force-logout")?;
+    service.force_logout_user(&user_id).await?;
     Ok(Envelope::ok(serde_json::Value::Null))
 }

@@ -41,6 +41,30 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/system/GroupView.vue'),
         meta: { perm: 'system:group:list' },
       },
+      {
+        path: 'system/dict',
+        name: 'system-dict',
+        component: () => import('@/views/system/DictView.vue'),
+        meta: { perm: 'system:dict:list' },
+      },
+      {
+        path: 'system/config',
+        name: 'system-config',
+        component: () => import('@/views/system/ConfigView.vue'),
+        meta: { perm: 'system:config:list' },
+      },
+      {
+        path: 'system/log',
+        name: 'system-log',
+        component: () => import('@/views/system/LogView.vue'),
+        meta: { perm: 'system:log:list' },
+      },
+      {
+        path: 'system/online',
+        name: 'system-online',
+        component: () => import('@/views/system/OnlineView.vue'),
+        meta: { perm: 'system:online:list' },
+      },
     ],
   },
 ]

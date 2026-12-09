@@ -1,5 +1,19 @@
 import { api } from './request'
-import type { CurrentUser, GroupItem, MenuItem, PageResult, RoleItem, TokenPair, UserItem } from './types'
+import type {
+  ConfigItem,
+  CurrentUser,
+  DictDataItem,
+  DictTypeItem,
+  GroupItem,
+  LoginLogItem,
+  MenuItem,
+  OnlineUserItem,
+  OperationLogItem,
+  PageResult,
+  RoleItem,
+  TokenPair,
+  UserItem,
+} from './types'
 
 export const authApi = {
   login: (username: string, password: string) =>
@@ -53,4 +67,46 @@ export const groupApi = {
   update: (id: string, body: Record<string, unknown>) =>
     api.put<GroupItem>(`/api/system/group/${id}`, body),
   remove: (id: string) => api.delete<null>(`/api/system/group/${id}`),
+}
+
+export const dictApi = {
+  listTypes: () => api.get<DictTypeItem[]>('/api/system/dict'),
+  createType: (body: Record<string, unknown>) => api.post<DictTypeItem>('/api/system/dict', body),
+  updateType: (id: string, body: Record<string, unknown>) =>
+    api.put<DictTypeItem>(`/api/system/dict/${id}`, body),
+  removeType: (id: string) => api.delete<null>(`/api/system/dict/${id}`),
+  listData: (dictType: string) =>
+    api.get<DictDataItem[]>(`/api/system/dict/data?dictType=${encodeURIComponent(dictType)}`),
+  createData: (body: Record<string, unknown>) =>
+    api.post<DictDataItem>('/api/system/dict/data', body),
+  updateData: (id: string, body: Record<string, unknown>) =>
+    api.put<DictDataItem>(`/api/system/dict/data/${id}`, body),
+  removeData: (id: string) => api.delete<null>(`/api/system/dict/data/${id}`),
+}
+
+export const configApi = {
+  list: () => api.get<ConfigItem[]>('/api/system/config'),
+  create: (body: Record<string, unknown>) => api.post<ConfigItem>('/api/system/config', body),
+  update: (id: string, body: Record<string, unknown>) =>
+    api.put<ConfigItem>(`/api/system/config/${id}`, body),
+  remove: (id: string) => api.delete<null>(`/api/system/config/${id}`),
+}
+
+export const logApi = {
+  operation: (keyword?: string, page = 1, pageSize = 20) => {
+    const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+    if (keyword) qs.set('keyword', keyword)
+    return api.get<PageResult<OperationLogItem>>(`/api/system/log/operation?${qs}`)
+  },
+  login: (keyword?: string, page = 1, pageSize = 20) => {
+    const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+    if (keyword) qs.set('keyword', keyword)
+    return api.get<PageResult<LoginLogItem>>(`/api/system/log/login?${qs}`)
+  },
+}
+
+export const onlineApi = {
+  list: () => api.get<OnlineUserItem[]>('/api/system/online'),
+  forceLogout: (userId: string) =>
+    api.post<null>(`/api/system/online/${userId}/force-logout`),
 }

@@ -5,8 +5,9 @@
 //! 锁定期间直接返回 401 并记登录日志。失败计数在窗口（`auth.failed_window`）内累计，
 //! 窗口外的失败重新计数。
 use super::entity::{
-    rbac_version, sys_group, sys_login_log, sys_menu, sys_operation_log, sys_role, sys_role_group,
-    sys_role_menu, sys_user, sys_user_group, sys_user_role,
+    rbac_version, sys_config, sys_dict_data, sys_dict_type, sys_group, sys_login_log, sys_menu,
+    sys_operation_log, sys_role, sys_role_group, sys_role_menu, sys_user, sys_user_group,
+    sys_user_role, sys_user_token,
 };
 use super::token::{TokenPair, TokenService};
 use super::user::CurrentUser;
@@ -161,6 +162,54 @@ pub struct GroupPatch {
     pub name: Option<String>,
     pub sort: Option<i32>,
     pub status: Option<i8>,
+}
+/// 创建字典类型参数。
+#[derive(Debug, Clone)]
+pub struct NewDictType {
+    pub name: String,
+    pub dict_type: String,
+    pub status: i8,
+    pub remark: Option<String>,
+}
+/// 更新字典类型参数（None 表示不改；类型编码不允许改）。
+#[derive(Debug, Clone, Default)]
+pub struct DictTypePatch {
+    pub name: Option<String>,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+/// 创建字典数据参数。
+#[derive(Debug, Clone)]
+pub struct NewDictData {
+    pub dict_type: String,
+    pub label: String,
+    pub value: String,
+    pub sort: i32,
+    pub status: i8,
+    pub remark: Option<String>,
+}
+/// 更新字典数据参数（None 表示不改；所属类型不允许改）。
+#[derive(Debug, Clone, Default)]
+pub struct DictDataPatch {
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub sort: Option<i32>,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+/// 创建参数参数。
+#[derive(Debug, Clone)]
+pub struct NewConfig {
+    pub config_key: String,
+    pub config_value: String,
+    pub is_builtin: i8,
+    pub remark: Option<String>,
+}
+/// 更新参数参数（None 表示不改；参数键不允许改）。
+#[derive(Debug, Clone, Default)]
+pub struct ConfigPatch {
+    pub config_value: Option<String>,
+    pub remark: Option<String>,
 }
 
 impl AuthService {
@@ -1310,6 +1359,370 @@ impl AuthService {
         active.updated_at = Set(now);
         active.update(&self.db).await?;
         Ok(())
+    }
+
+    // ---------- 字典 ----------
+
+    /// 字典类型列表（全部，未删除，按创建时间升序）。
+    pub async fn list_dict_types(&self) -> AppResult<Vec<sys_dict_type::Model>> {
+        use sea_orm::QueryOrder;
+        let types = sys_dict_type::Entity::find()
+            .filter(sys_dict_type::Column::DeletedAt.is_null())
+            .order_by_asc(sys_dict_type::Column::CreatedAt)
+            .all(&self.db)
+            .await?;
+        Ok(types)
+    }
+
+    /// 创建字典类型。类型编码重复返回 409。
+    pub async fn create_dict_type(
+        &self,
+        input: &NewDictType,
+        operator: &str,
+    ) -> AppResult<sys_dict_type::Model> {
+        let existing = sys_dict_type::Entity::find()
+            .filter(sys_dict_type::Column::DictType.eq(input.dict_type.clone()))
+            .filter(sys_dict_type::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?;
+        if existing.is_some() {
+            return Err(AppError::conflict("字典类型编码已存在"));
+        }
+        let now = chrono::Local::now().naive_local();
+        let model = sys_dict_type::ActiveModel {
+            id: Set(scru128::new_string()),
+            name: Set(input.name.clone()),
+            dict_type: Set(input.dict_type.clone()),
+            status: Set(input.status),
+            remark: Set(input.remark.clone()),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(model)
+    }
+
+    /// 更新字典类型。类型编码不允许改。
+    pub async fn update_dict_type(
+        &self,
+        dict_type_id: &str,
+        patch: &DictTypePatch,
+        operator: &str,
+    ) -> AppResult<sys_dict_type::Model> {
+        let row = sys_dict_type::Entity::find_by_id(dict_type_id.to_owned())
+            .filter(sys_dict_type::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("字典类型"))?;
+        let mut active: sys_dict_type::ActiveModel = row.into();
+        if let Some(v) = &patch.name {
+            active.name = Set(v.clone());
+        }
+        if let Some(v) = patch.status {
+            active.status = Set(v);
+        }
+        if let Some(v) = &patch.remark {
+            active.remark = Set(Some(v.clone()));
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        Ok(active.update(&self.db).await?)
+    }
+
+    /// 软删除字典类型，并清理其字典数据。
+    pub async fn delete_dict_type(&self, dict_type_id: &str, operator: &str) -> AppResult<()> {
+        let row = sys_dict_type::Entity::find_by_id(dict_type_id.to_owned())
+            .filter(sys_dict_type::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("字典类型"))?;
+        let dict_type = row.dict_type.clone();
+        let mut active: sys_dict_type::ActiveModel = row.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        let data_rows = sys_dict_data::Entity::find()
+            .filter(sys_dict_data::Column::DictType.eq(dict_type))
+            .filter(sys_dict_data::Column::DeletedAt.is_null())
+            .all(&self.db)
+            .await?;
+        for data in data_rows {
+            let mut data_active: sys_dict_data::ActiveModel = data.into();
+            data_active.deleted_at = Set(Some(now));
+            data_active.updated_by = Set(Some(operator.to_owned()));
+            data_active.updated_at = Set(now);
+            data_active.update(&self.db).await?;
+        }
+        Ok(())
+    }
+
+    /// 某个字典类型下的数据项（按 sort 升序）。
+    pub async fn list_dict_data(&self, dict_type: &str) -> AppResult<Vec<sys_dict_data::Model>> {
+        use sea_orm::QueryOrder;
+        let rows = sys_dict_data::Entity::find()
+            .filter(sys_dict_data::Column::DictType.eq(dict_type.to_owned()))
+            .filter(sys_dict_data::Column::DeletedAt.is_null())
+            .order_by_asc(sys_dict_data::Column::Sort)
+            .all(&self.db)
+            .await?;
+        Ok(rows)
+    }
+
+    /// 创建字典数据。所属字典类型不存在时返回 400。
+    pub async fn create_dict_data(
+        &self,
+        input: &NewDictData,
+        operator: &str,
+    ) -> AppResult<sys_dict_data::Model> {
+        let parent = sys_dict_type::Entity::find()
+            .filter(sys_dict_type::Column::DictType.eq(input.dict_type.clone()))
+            .filter(sys_dict_type::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?;
+        if parent.is_none() {
+            return Err(AppError::bad_request("字典类型不存在"));
+        }
+        let now = chrono::Local::now().naive_local();
+        let model = sys_dict_data::ActiveModel {
+            id: Set(scru128::new_string()),
+            dict_type: Set(input.dict_type.clone()),
+            label: Set(input.label.clone()),
+            value: Set(input.value.clone()),
+            sort: Set(input.sort),
+            status: Set(input.status),
+            remark: Set(input.remark.clone()),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(model)
+    }
+
+    /// 更新字典数据。所属类型不允许改。
+    pub async fn update_dict_data(
+        &self,
+        dict_data_id: &str,
+        patch: &DictDataPatch,
+        operator: &str,
+    ) -> AppResult<sys_dict_data::Model> {
+        let row = sys_dict_data::Entity::find_by_id(dict_data_id.to_owned())
+            .filter(sys_dict_data::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("字典数据"))?;
+        let mut active: sys_dict_data::ActiveModel = row.into();
+        if let Some(v) = &patch.label {
+            active.label = Set(v.clone());
+        }
+        if let Some(v) = &patch.value {
+            active.value = Set(v.clone());
+        }
+        if let Some(v) = patch.sort {
+            active.sort = Set(v);
+        }
+        if let Some(v) = patch.status {
+            active.status = Set(v);
+        }
+        if let Some(v) = &patch.remark {
+            active.remark = Set(Some(v.clone()));
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        Ok(active.update(&self.db).await?)
+    }
+
+    /// 软删除字典数据。
+    pub async fn delete_dict_data(&self, dict_data_id: &str, operator: &str) -> AppResult<()> {
+        let row = sys_dict_data::Entity::find_by_id(dict_data_id.to_owned())
+            .filter(sys_dict_data::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("字典数据"))?;
+        let mut active: sys_dict_data::ActiveModel = row.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        Ok(())
+    }
+
+    // ---------- 参数 ----------
+
+    /// 参数列表（全部，未删除，按创建时间升序）。
+    pub async fn list_configs(&self) -> AppResult<Vec<sys_config::Model>> {
+        use sea_orm::QueryOrder;
+        let rows = sys_config::Entity::find()
+            .filter(sys_config::Column::DeletedAt.is_null())
+            .order_by_asc(sys_config::Column::CreatedAt)
+            .all(&self.db)
+            .await?;
+        Ok(rows)
+    }
+
+    /// 创建参数。参数键重复返回 409。
+    pub async fn create_config(
+        &self,
+        input: &NewConfig,
+        operator: &str,
+    ) -> AppResult<sys_config::Model> {
+        let existing = sys_config::Entity::find()
+            .filter(sys_config::Column::ConfigKey.eq(input.config_key.clone()))
+            .filter(sys_config::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?;
+        if existing.is_some() {
+            return Err(AppError::conflict("参数键已存在"));
+        }
+        let now = chrono::Local::now().naive_local();
+        let model = sys_config::ActiveModel {
+            id: Set(scru128::new_string()),
+            config_key: Set(input.config_key.clone()),
+            config_value: Set(input.config_value.clone()),
+            is_builtin: Set(input.is_builtin),
+            remark: Set(input.remark.clone()),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(model)
+    }
+
+    /// 更新参数。参数键不允许改。
+    pub async fn update_config(
+        &self,
+        config_id: &str,
+        patch: &ConfigPatch,
+        operator: &str,
+    ) -> AppResult<sys_config::Model> {
+        let row = sys_config::Entity::find_by_id(config_id.to_owned())
+            .filter(sys_config::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("参数"))?;
+        let mut active: sys_config::ActiveModel = row.into();
+        if let Some(v) = &patch.config_value {
+            active.config_value = Set(v.clone());
+        }
+        if let Some(v) = &patch.remark {
+            active.remark = Set(Some(v.clone()));
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        Ok(active.update(&self.db).await?)
+    }
+
+    /// 软删除参数。
+    pub async fn delete_config(&self, config_id: &str, operator: &str) -> AppResult<()> {
+        let row = sys_config::Entity::find_by_id(config_id.to_owned())
+            .filter(sys_config::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("参数"))?;
+        let mut active: sys_config::ActiveModel = row.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        Ok(())
+    }
+
+    // ---------- 日志查询（只读） ----------
+
+    /// 操作日志列表（分页，按时间倒序；关键字匹配用户名/模块/路径）。
+    pub async fn list_operation_logs(
+        &self,
+        keyword: Option<&str>,
+        page: &crate::web::pagination::PageQuery,
+    ) -> AppResult<crate::web::pagination::PageResult<sys_operation_log::Model>> {
+        let mut select = sys_operation_log::Entity::find();
+        if let Some(kw) = keyword.filter(|s| !s.is_empty()) {
+            select = select.filter(
+                sys_operation_log::Column::Username
+                    .contains(kw)
+                    .or(sys_operation_log::Column::Module.contains(kw))
+                    .or(sys_operation_log::Column::Path.contains(kw)),
+            );
+        }
+        let select = select.order_by_desc(sys_operation_log::Column::CreatedAt);
+        crate::web::pagination::paginate(&self.db, select, page, |m| m)
+            .await
+            .map_err(AppError::from)
+    }
+
+    /// 登录日志列表（分页，按时间倒序；关键字匹配用户名）。
+    pub async fn list_login_logs(
+        &self,
+        keyword: Option<&str>,
+        page: &crate::web::pagination::PageQuery,
+    ) -> AppResult<crate::web::pagination::PageResult<sys_login_log::Model>> {
+        let mut select = sys_login_log::Entity::find();
+        if let Some(kw) = keyword.filter(|s| !s.is_empty()) {
+            select = select.filter(sys_login_log::Column::Username.contains(kw));
+        }
+        let select = select.order_by_desc(sys_login_log::Column::CreatedAt);
+        crate::web::pagination::paginate(&self.db, select, page, |m| m)
+            .await
+            .map_err(AppError::from)
+    }
+
+    // ---------- 在线用户 ----------
+
+    /// 在线用户列表：未撤销、未过期的 access 令牌，按用户聚合（取最近一次登录的 IP/UA）。
+    /// 返回 (令牌行, 用户名)；用户名查不到时为空串。
+    pub async fn list_online_users(&self) -> AppResult<Vec<(sys_user_token::Model, String)>> {
+        let now = chrono::Local::now().naive_local();
+        let rows = sys_user_token::Entity::find()
+            .filter(sys_user_token::Column::Kind.eq("access"))
+            .filter(sys_user_token::Column::RevokedAt.is_null())
+            .filter(sys_user_token::Column::ExpiresAt.gt(now))
+            .order_by_desc(sys_user_token::Column::CreatedAt)
+            .all(&self.db)
+            .await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut latest: Vec<sys_user_token::Model> = Vec::new();
+        for row in rows {
+            if seen.insert(row.user_id.clone()) {
+                latest.push(row);
+            }
+        }
+        if latest.is_empty() {
+            return Ok(Vec::new());
+        }
+        let user_ids: Vec<String> = latest.iter().map(|r| r.user_id.clone()).collect();
+        let users = sys_user::Entity::find()
+            .filter(sys_user::Column::Id.is_in(user_ids))
+            .all(&self.db)
+            .await?;
+        let names: HashMap<String, String> =
+            users.into_iter().map(|u| (u.id, u.username)).collect();
+        Ok(latest
+            .into_iter()
+            .map(|row| {
+                let name = names.get(&row.user_id).cloned().unwrap_or_default();
+                (row, name)
+            })
+            .collect())
+    }
+
+    /// 强制某个用户下线（撤销其全部令牌）。在线用户页用。
+    pub async fn force_logout_user(&self, user_id: &str) -> AppResult<()> {
+        self.force_logout(user_id).await
     }
 }
 

@@ -8,7 +8,7 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-// 后端菜单为空时回退到内置菜单（系统管理四页）。
+// 后端菜单为空时回退到内置菜单（系统管理八页）。
 const fallbackMenus: MenuNode[] = [
   {
     id: 'sys',
@@ -27,6 +27,10 @@ const fallbackMenus: MenuNode[] = [
       { id: 'sys-role', parentId: 'sys', name: '角色管理', menuType: 'C', path: '/system/role', component: null, permission: 'system:role:list', icon: null, sort: 2, visible: 1, status: 1, children: [] },
       { id: 'sys-menu', parentId: 'sys', name: '菜单管理', menuType: 'C', path: '/system/menu', component: null, permission: 'system:menu:list', icon: null, sort: 3, visible: 1, status: 1, children: [] },
       { id: 'sys-group', parentId: 'sys', name: '组管理', menuType: 'C', path: '/system/group', component: null, permission: 'system:group:list', icon: null, sort: 4, visible: 1, status: 1, children: [] },
+      { id: 'sys-dict', parentId: 'sys', name: '字典管理', menuType: 'C', path: '/system/dict', component: null, permission: 'system:dict:list', icon: null, sort: 5, visible: 1, status: 1, children: [] },
+      { id: 'sys-config', parentId: 'sys', name: '参数管理', menuType: 'C', path: '/system/config', component: null, permission: 'system:config:list', icon: null, sort: 6, visible: 1, status: 1, children: [] },
+      { id: 'sys-log', parentId: 'sys', name: '日志管理', menuType: 'C', path: '/system/log', component: null, permission: 'system:log:list', icon: null, sort: 7, visible: 1, status: 1, children: [] },
+      { id: 'sys-online', parentId: 'sys', name: '在线用户', menuType: 'C', path: '/system/online', component: null, permission: 'system:online:list', icon: null, sort: 8, visible: 1, status: 1, children: [] },
     ],
   },
 ]

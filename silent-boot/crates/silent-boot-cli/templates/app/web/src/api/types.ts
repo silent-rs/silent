@@ -80,3 +80,67 @@ export interface GroupItem {
   sort: number
   status: number
 }
+
+export interface DictTypeItem {
+  id: string
+  name: string
+  dictType: string
+  status: number
+  remark: string | null
+}
+
+export interface DictDataItem {
+  id: string
+  dictType: string
+  label: string
+  value: string
+  sort: number
+  status: number
+  remark: string | null
+}
+
+export interface ConfigItem {
+  id: string
+  configKey: string
+  configValue: string
+  isBuiltin: number
+  remark: string | null
+}
+
+export interface OperationLogItem {
+  id: string
+  userId: string | null
+  username: string | null
+  module: string | null
+  operation: string | null
+  method: string | null
+  path: string | null
+  ip: string | null
+  userAgent: string | null
+  traceId: string | null
+  result: string
+  errorMessage: string | null
+  durationMs: number | null
+  createdAt: string
+}
+
+export interface LoginLogItem {
+  id: string
+  userId: string | null
+  username: string | null
+  ip: string | null
+  userAgent: string | null
+  traceId: string | null
+  result: string
+  errorMessage: string | null
+  createdAt: string
+}
+
+export interface OnlineUserItem {
+  userId: string
+  username: string
+  ip: string | null
+  userAgent: string | null
+  loginAt: string
+  expiresAt: string
+}
