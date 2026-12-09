@@ -286,58 +286,58 @@ fn endpoint_impl(
 
     // 从提取器类型中生成请求元信息注册代码
     fn gen_request_meta_register(ty: &syn::Type) -> proc_macro2::TokenStream {
-        if let syn::Type::Path(tp) = ty {
-            if let Some(seg) = tp.path.segments.last() {
-                let ident = seg.ident.to_string();
-                if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
-                    if let Some(syn::GenericArgument::Type(inner_ty)) = args.args.first() {
-                        // 获取内部类型名称
-                        let inner_name = if let syn::Type::Path(inner_tp) = inner_ty {
-                            inner_tp
-                                .path
-                                .segments
-                                .last()
-                                .map(|s| s.ident.to_string())
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
+        if let syn::Type::Path(tp) = ty
+            && let Some(seg) = tp.path.segments.last()
+        {
+            let ident = seg.ident.to_string();
+            if let syn::PathArguments::AngleBracketed(args) = &seg.arguments
+                && let Some(syn::GenericArgument::Type(inner_ty)) = args.args.first()
+            {
+                // 获取内部类型名称
+                let inner_name = if let syn::Type::Path(inner_tp) = inner_ty {
+                    inner_tp
+                        .path
+                        .segments
+                        .last()
+                        .map(|s| s.ident.to_string())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
 
-                        if !inner_name.is_empty() {
-                            match ident.as_str() {
-                                "Json" => {
-                                    let inner = inner_ty.clone();
-                                    return quote! {
-                                        ::silent_openapi::doc::register_request_by_ptr(
-                                            ptr,
-                                            ::silent_openapi::doc::RequestMeta::JsonBody { type_name: #inner_name },
-                                        );
-                                        ::silent_openapi::doc::register_schema_for::<#inner>();
-                                    };
-                                }
-                                "Form" => {
-                                    let inner = inner_ty.clone();
-                                    return quote! {
-                                        ::silent_openapi::doc::register_request_by_ptr(
-                                            ptr,
-                                            ::silent_openapi::doc::RequestMeta::FormBody { type_name: #inner_name },
-                                        );
-                                        ::silent_openapi::doc::register_schema_for::<#inner>();
-                                    };
-                                }
-                                "Query" => {
-                                    let inner = inner_ty.clone();
-                                    return quote! {
-                                        ::silent_openapi::doc::register_request_by_ptr(
-                                            ptr,
-                                            ::silent_openapi::doc::RequestMeta::QueryParams { type_name: #inner_name },
-                                        );
-                                        ::silent_openapi::doc::register_schema_for::<#inner>();
-                                    };
-                                }
-                                _ => {}
-                            }
+                if !inner_name.is_empty() {
+                    match ident.as_str() {
+                        "Json" => {
+                            let inner = inner_ty.clone();
+                            return quote! {
+                                ::silent_openapi::doc::register_request_by_ptr(
+                                    ptr,
+                                    ::silent_openapi::doc::RequestMeta::JsonBody { type_name: #inner_name },
+                                );
+                                ::silent_openapi::doc::register_schema_for::<#inner>();
+                            };
                         }
+                        "Form" => {
+                            let inner = inner_ty.clone();
+                            return quote! {
+                                ::silent_openapi::doc::register_request_by_ptr(
+                                    ptr,
+                                    ::silent_openapi::doc::RequestMeta::FormBody { type_name: #inner_name },
+                                );
+                                ::silent_openapi::doc::register_schema_for::<#inner>();
+                            };
+                        }
+                        "Query" => {
+                            let inner = inner_ty.clone();
+                            return quote! {
+                                ::silent_openapi::doc::register_request_by_ptr(
+                                    ptr,
+                                    ::silent_openapi::doc::RequestMeta::QueryParams { type_name: #inner_name },
+                                );
+                                ::silent_openapi::doc::register_schema_for::<#inner>();
+                            };
+                        }
+                        _ => {}
                     }
                 }
             }
