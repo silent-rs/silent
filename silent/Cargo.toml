@@ -60,7 +60,7 @@ server = [
     "tokio/signal",
     "tokio/macros",
 ]
-session = ["cookie", "dep:async-session", "dep:async-lock"]
+session = ["cookie", "dep:saysion", "dep:async-lock"]
 sse = ["dep:pin-project"]
 static = ["server", "dep:urlencoding", "compression", "dep:async-fs"]
 template = ["dep:tera"]
@@ -167,7 +167,7 @@ textnonce = { version = "1", optional = true }
 tera = { version = "2", optional = true, features = ["glob_fs"] }
 
 # Session
-async-session = { version = "3", optional = true }
+saysion = { version = "0.1", optional = true }
 cookie = { version = "0.18", features = [
     "secure",
     "percent-encode",
