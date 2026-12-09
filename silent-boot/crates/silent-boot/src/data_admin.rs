@@ -61,12 +61,11 @@ const EXCLUDED_TABLES: &[&str] = &[
 /// 服务端写入、不接受客户端传值的列。
 const SERVER_MANAGED_COLUMNS: &[&str] = &["created_at", "updated_at", "created_by", "updated_by"];
 
-/// 数据管理服务：持有默认连接、数据库地址（结构发现用）和展示名配置。
+/// 数据管理服务：持有默认连接和数据库地址（结构发现用）。
 #[derive(Clone)]
 pub struct DataAdminService {
     db: DatabaseConnection,
     database_url: String,
-    labels: crate::config::DataAdminConfig,
 }
 
 impl std::fmt::Debug for DataAdminService {
@@ -76,28 +75,126 @@ impl std::fmt::Debug for DataAdminService {
 }
 
 impl DataAdminService {
-    /// 用默认连接、数据库地址和展示名配置建服务。
-    pub fn new(
-        db: DatabaseConnection,
-        database_url: String,
-        labels: crate::config::DataAdminConfig,
-    ) -> Self {
-        Self {
-            db,
-            database_url,
-            labels,
-        }
+    /// 用默认连接和数据库地址建服务。
+    pub fn new(db: DatabaseConnection, database_url: String) -> Self {
+        Self { db, database_url }
     }
 
-    /// 全部可管理的表结构（已排除系统表与跟踪表）。
-    pub async fn list_tables(&self) -> AppResult<Vec<TableDef>> {
+    /// 全部可管理的表结构（已排除系统表与跟踪表），带注释解析结果。
+    pub async fn list_tables(&self) -> AppResult<Vec<TableWithComments>> {
         let tables = discover(&self.database_url)
             .await
             .map_err(|e| AppError::internal(anyhow::anyhow!("读取库结构失败：{e}")))?;
+        let comments = self.load_comments().await;
         Ok(tables
             .into_iter()
             .filter(|t| !EXCLUDED_TABLES.contains(&t.name.as_str()))
+            .map(|t| {
+                let table_comment = comments.table_comments.get(&t.name).cloned();
+                let column_comments = comments
+                    .column_comments
+                    .get(&t.name)
+                    .cloned()
+                    .unwrap_or_default();
+                TableWithComments {
+                    def: t,
+                    table_comment,
+                    column_comments,
+                }
+            })
             .collect())
+    }
+
+    /// 读取全部注释：SQLite/PostgreSQL 解析建表 SQL 里的 `-- 注释`，
+    /// MySQL 读 `information_schema` 的真实 COMMENT。读不到时返回空映射（回退字段名）。
+    async fn load_comments(&self) -> TableComments {
+        if self.database_url.starts_with("mysql:") {
+            self.load_mysql_comments().await
+        } else {
+            self.load_sql_text_comments().await
+        }
+    }
+
+    /// SQLite/PostgreSQL：从建表 SQL 文本里解析 `-- 注释`。
+    /// 约定：注释写在列定义末尾（`commented_column` 的 extra），表注释写在建表语句前的 `--` 行。
+    async fn load_sql_text_comments(&self) -> TableComments {
+        let sql = if self.database_url.starts_with("postgres:") {
+            "SELECT c.relname AS name, pg_get_viewdef(c.oid, true) AS def FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relkind = 'r' AND n.nspname = 'public'"
+                .to_owned()
+        } else {
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table'".to_owned()
+        };
+        let stmt = sea_orm::Statement::from_string(self.db.get_database_backend(), sql);
+        let rows = match self.db.query_all_raw(stmt).await {
+            Ok(rows) => rows,
+            Err(_) => return TableComments::default(),
+        };
+        let mut out = TableComments::default();
+        for row in &rows {
+            let Ok(name) = row.try_get::<String>("", "name") else {
+                continue;
+            };
+            // SQLite 列名是 sql，PostgreSQL 是 def；取不到的那个返回 Err 或 None 都跳过。
+            let def = row
+                .try_get::<Option<String>>("", "sql")
+                .ok()
+                .flatten()
+                .or_else(|| row.try_get::<Option<String>>("", "def").ok().flatten());
+            let Some(def) = def else {
+                continue;
+            };
+            let parsed = parse_sql_comments(&def);
+            if let Some(tc) = parsed.table_comment {
+                out.table_comments.insert(name.clone(), tc);
+            }
+            if !parsed.column_comments.is_empty() {
+                out.column_comments.insert(name, parsed.column_comments);
+            }
+        }
+        out
+    }
+
+    /// MySQL：读 `information_schema` 的真实 COMMENT。
+    async fn load_mysql_comments(&self) -> TableComments {
+        let mut out = TableComments::default();
+        let table_sql = "SELECT TABLE_NAME AS name, TABLE_COMMENT AS comment \
+                         FROM information_schema.TABLES \
+                         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'";
+        let stmt =
+            sea_orm::Statement::from_string(self.db.get_database_backend(), table_sql.to_owned());
+        if let Ok(rows) = self.db.query_all_raw(stmt).await {
+            for row in &rows {
+                if let (Ok(name), Ok(Some(comment))) = (
+                    row.try_get::<String>("", "name"),
+                    row.try_get::<Option<String>>("", "comment"),
+                ) && !comment.is_empty()
+                {
+                    out.table_comments.insert(name, comment);
+                }
+            }
+        }
+        let col_sql = "SELECT TABLE_NAME AS tname, COLUMN_NAME AS cname, COLUMN_COMMENT AS comment \
+                       FROM information_schema.COLUMNS \
+                       WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_COMMENT <> ''";
+        let stmt =
+            sea_orm::Statement::from_string(self.db.get_database_backend(), col_sql.to_owned());
+        if let Ok(rows) = self.db.query_all_raw(stmt).await {
+            for row in &rows {
+                if let (Ok(tname), Ok(cname), Ok(Some(comment))) = (
+                    row.try_get::<String>("", "tname"),
+                    row.try_get::<String>("", "cname"),
+                    row.try_get::<Option<String>>("", "comment"),
+                ) {
+                    out.column_comments
+                        .entry(tname)
+                        .or_default()
+                        .insert(cname, comment);
+                }
+            }
+        }
+        out
     }
 
     /// 找一张可管理的表；不存在或被排除返回 404。
@@ -108,7 +205,8 @@ impl DataAdminService {
         self.list_tables()
             .await?
             .into_iter()
-            .find(|t| t.name == name)
+            .find(|t| t.def.name == name)
+            .map(|t| t.def)
             .ok_or_else(|| AppError::not_found("表"))
     }
 
@@ -423,6 +521,104 @@ impl PkInput {
     }
 }
 
+/// 一张表的结构 + 注释（注释来自数据库，无注释时为 None）。
+pub struct TableWithComments {
+    pub def: TableDef,
+    pub table_comment: Option<String>,
+    /// 列名 -> 注释。
+    pub column_comments: std::collections::HashMap<String, String>,
+}
+
+/// 全部表的注释映射。
+#[derive(Default)]
+struct TableComments {
+    table_comments: std::collections::HashMap<String, String>,
+    column_comments: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+}
+
+/// 从建表 SQL 文本里解析 `-- 注释`。
+///
+/// 约定（与 `commented_column`/`commented_table` 对应）：
+/// - 列注释写在列定义末尾：`"title" varchar NOT NULL -- 标题\n, "status" ...`
+/// - 表注释写在建表语句前的 `--` 行（SQLite 的 `sqlite_master.sql` 不保留语句前的注释，
+///   所以表注释实际只在 PostgreSQL 的视图定义里可能出现；SQLite 表注释回退表名）。
+///
+/// 解析按列名对齐：逐行扫描，记住最近出现的列名，遇到 `--` 注释就归给该列。
+fn parse_sql_comments(sql: &str) -> ParsedComments {
+    let mut out = ParsedComments::default();
+    for line in sql.lines() {
+        // 每行找第一个列名标识符（带引号或裸词），同一行的 -- 注释归给它。
+        // CREATE TABLE 那一行要跳过表名本身，取表名之后的第一个标识符。
+        let Some(column) = first_column_in_line(line) else {
+            continue;
+        };
+        if let Some(idx) = line.find("--") {
+            let comment = line[idx + 2..].trim();
+            if !comment.is_empty() {
+                out.column_comments
+                    .entry(column)
+                    .or_insert_with(|| comment.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// 一行里第一个列名：双引号标识符优先，其次是行首裸词。
+/// `CREATE TABLE "xxx" ( "id" ...` 这一行返回 `id`（跳过表名）。
+fn first_column_in_line(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let upper = trimmed.to_ascii_uppercase();
+    let search_from = if upper.starts_with("CREATE TABLE") {
+        &trimmed[trimmed.find('(')? + 1..]
+    } else {
+        trimmed
+    };
+    if let Some(start) = search_from.find('"') {
+        let rest = &search_from[start + 1..];
+        if let Some(end) = rest.find('"') {
+            let name = &rest[..end];
+            if is_column_name(name) {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    let word: String = search_from
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if !word.is_empty() && is_column_name(&word) {
+        return Some(word);
+    }
+    None
+}
+
+fn is_column_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    !matches!(
+        upper.as_str(),
+        "CREATE"
+            | "TABLE"
+            | "PRIMARY"
+            | "UNIQUE"
+            | "CHECK"
+            | "FOREIGN"
+            | "CONSTRAINT"
+            | "INDEX"
+            | "KEY"
+            | "NOT"
+            | "NULL"
+            | "DEFAULT"
+            | "REFERENCES"
+    )
+}
+
+#[derive(Default)]
+struct ParsedComments {
+    table_comment: Option<String>,
+    column_comments: std::collections::HashMap<String, String>,
+}
+
 fn has_column(table: &TableDef, name: &str) -> bool {
     table.columns.iter().any(|c| c.name == name)
 }
@@ -651,10 +847,10 @@ pub struct ColumnDto {
 }
 
 impl ColumnDto {
-    fn from_info(table: &str, c: &ColumnInfo, labels: &crate::config::DataAdminConfig) -> Self {
+    fn from_info(c: &ColumnInfo, comment: Option<&str>) -> Self {
         Self {
             name: c.name.clone(),
-            label: labels.column_label(table, &c.name),
+            label: comment.map(str::to_owned).unwrap_or_else(|| c.name.clone()),
             column_type: format!("{:?}", c.r#type),
             not_null: c.not_null,
             primary_key: c.primary_key,
@@ -676,16 +872,22 @@ pub struct TableDto {
 }
 
 impl TableDto {
-    fn from_def(t: &TableDef, labels: &crate::config::DataAdminConfig) -> Self {
+    fn from_with_comments(t: &TableWithComments) -> Self {
         Self {
-            name: t.name.clone(),
-            label: labels.table_label(&t.name),
-            auto_increment: t.auto_increment,
-            primary_key: primary_key_columns(t),
+            name: t.def.name.clone(),
+            label: t
+                .table_comment
+                .clone()
+                .unwrap_or_else(|| t.def.name.clone()),
+            auto_increment: t.def.auto_increment,
+            primary_key: primary_key_columns(&t.def),
             columns: t
+                .def
                 .columns
                 .iter()
-                .map(|c| ColumnDto::from_info(&t.name, c, labels))
+                .map(|c| {
+                    ColumnDto::from_info(c, t.column_comments.get(&c.name).map(String::as_str))
+                })
                 .collect(),
         }
     }
@@ -740,10 +942,7 @@ async fn list_tables(
     require_perm(&user, "system:data:list")?;
     let tables = service.list_tables().await?;
     Ok(Envelope::ok(
-        tables
-            .iter()
-            .map(|t| TableDto::from_def(t, &service.labels))
-            .collect(),
+        tables.iter().map(TableDto::from_with_comments).collect(),
     ))
 }
 
@@ -848,6 +1047,32 @@ mod tests {
             parse_pk(r#"{"a":1,"b":"x"}"#),
             PkInput::FromInput(_)
         ));
+    }
+
+    #[test]
+    fn parse_sql_comments_extracts_column_labels() {
+        // sea-query 生成的形式：列名带双引号，注释在列定义末尾。
+        let sql = "CREATE TABLE \"article\" ( \"id\" varchar NOT NULL PRIMARY KEY -- 编号\n\
+            , \"title\" varchar NOT NULL -- 标题\n\
+            , \"status\" tinyint NOT NULL DEFAULT 0 )";
+        let parsed = parse_sql_comments(sql);
+        assert_eq!(
+            parsed.column_comments.get("id").map(String::as_str),
+            Some("编号")
+        );
+        assert_eq!(
+            parsed.column_comments.get("title").map(String::as_str),
+            Some("标题")
+        );
+        assert!(!parsed.column_comments.contains_key("status"));
+        // 手写 SQL 无引号也能解析。
+        let sql2 =
+            "CREATE TABLE note (\n id varchar PRIMARY KEY -- 编号\n,\n title varchar -- 标题\n)";
+        let parsed2 = parse_sql_comments(sql2);
+        assert_eq!(
+            parsed2.column_comments.get("title").map(String::as_str),
+            Some("标题")
+        );
     }
 
     #[test]

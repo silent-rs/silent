@@ -14,9 +14,7 @@ use silent::prelude::Route;
 use silent::testing::TestClient;
 use silent_boot::auth::CurrentUser;
 use silent_boot::auth::entity::{sys_menu, sys_role, sys_role_menu, sys_user, sys_user_role};
-use silent_boot::config::{
-    AppConfig, AuthConfig, AutoApply, DataAdminConfig, DatabaseConfig, MigrateConfig,
-};
+use silent_boot::config::{AppConfig, AuthConfig, AutoApply, DatabaseConfig, MigrateConfig};
 use silent_boot::prelude::*;
 
 /// 需要 `article:delete` 权限的接口：测 401/403。
@@ -905,27 +903,15 @@ async fn dict_config_log_and_online_flow() {
 async fn data_admin_crud_flow() {
     use sea_orm::ConnectionTrait;
     let dir = tempfile::tempdir().unwrap();
-    // 带中文名配置的构建：note 表和 title 列配中文名，其余回退英文名。
-    let mut cfg = config(dir.path());
-    cfg.data_admin = DataAdminConfig {
-        table_labels: [("note".to_owned(), "笔记".to_owned())]
-            .into_iter()
-            .collect(),
-        column_labels: [("note.title".to_owned(), "标题".to_owned())]
-            .into_iter()
-            .collect(),
-    };
-    let app = App::with_config(cfg)
-        .route(routes())
-        .build()
-        .await
-        .expect("build app");
+    let app = build(dir.path()).await;
     // 业务表：带审计列和软删除列（与脚手架约定一致）。
     let db = app.state().db.db();
     db.execute_unprepared(
         "CREATE TABLE note (
-            id varchar NOT NULL PRIMARY KEY,
-            title varchar NOT NULL,
+            id varchar NOT NULL PRIMARY KEY -- 编号
+            ,
+            title varchar NOT NULL -- 标题
+            ,
             body text,
             status tinyint NOT NULL DEFAULT 1,
             created_by varchar,
@@ -971,7 +957,8 @@ async fn data_admin_crud_flow() {
         .iter()
         .find(|t| t["name"] == "note")
         .expect("note table");
-    assert_eq!(note["label"], "笔记", "{note}");
+    // 表注释在 SQLite 上读不回来（sqlite_master.sql 不保留语句前注释），回退表名。
+    assert_eq!(note["label"], "note", "{note}");
     let title_col = note["columns"]
         .as_array()
         .unwrap()
@@ -987,7 +974,7 @@ async fn data_admin_crud_flow() {
         .expect("body column");
     assert_eq!(
         body_col["label"], "body",
-        "没配中文名时回退英文名: {body_col}"
+        "没有注释时回退字段名: {body_col}"
     );
     // 系统表直接访问应 404。
     let res = TestClient::get("/api/data/sys_user")
