@@ -45,9 +45,9 @@ pub use crate::ws::{
 };
 #[cfg(feature = "upgrade")]
 pub use crate::ws::{Message, WebSocket, WebSocketHandler, WebSocketParts};
-#[cfg(feature = "session")]
-pub use async_session::{Session, SessionStore};
 #[cfg(feature = "cookie")]
 pub use cookie::{Cookie, CookieJar, Key, time as CookieTime};
 pub use headers;
 pub use hyper::{Method, StatusCode, header, upgrade};
+#[cfg(feature = "session")]
+pub use saysion::{Session, SessionStore};

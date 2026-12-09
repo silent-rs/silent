@@ -72,7 +72,7 @@ feature-depth = 1
 ignore = [
     "RUSTSEC-2023-0071",
     "RUSTSEC-2025-0134",
-    "RUSTSEC-2025-0141",  # bincode is unmaintained, but used by async-session
+    "RUSTSEC-2025-0141",  # bincode is unmaintained; kept for other transitive deps if any (async-session removed, now saysion/postcard)
     "RUSTSEC-2026-0044",
     "RUSTSEC-2026-0045",
     "RUSTSEC-2026-0046",

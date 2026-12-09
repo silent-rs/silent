@@ -280,7 +280,10 @@ impl Route {
     }
 
     #[cfg(feature = "session")]
-    pub fn set_session_store<S: async_session::SessionStore>(&mut self, session: S) -> &mut Self {
+    pub fn set_session_store<S: saysion::SessionStore + Send + Sync + 'static>(
+        &mut self,
+        session: S,
+    ) -> &mut Self {
         self.hook_first(crate::session::middleware::SessionMiddleware::new(session));
         self.session_set = true;
         self
