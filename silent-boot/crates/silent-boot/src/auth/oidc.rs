@@ -116,8 +116,7 @@ impl OidcClient {
         let auth_type = match metadata.token_endpoint_auth_methods_supported() {
             Some(methods)
                 if methods
-                    .iter()
-                    .any(|m| *m == openidconnect::core::CoreClientAuthMethod::ClientSecretPost) =>
+                    .contains(&openidconnect::core::CoreClientAuthMethod::ClientSecretPost) =>
             {
                 openidconnect::AuthType::RequestBody
             }
