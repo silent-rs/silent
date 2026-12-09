@@ -106,8 +106,39 @@ impl MiddleWareHandler for Auth {
         match self.service.current_user(&plain).await {
             Ok(Some(mut user)) => {
                 user.access_token = Some(plain);
-                req.extensions_mut().insert(user);
-                next.call(req).await
+                req.extensions_mut().insert(user.clone());
+                // 写操作记操作日志：计时 + 结果。读操作（GET/HEAD/OPTIONS）不记，避免日志爆炸。
+                let method = req.method().as_str().to_owned();
+                let is_write = !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
+                let started = std::time::Instant::now();
+                let ctx = request_context(&self.service, &req);
+                let module = module_of_path(&path);
+                let operation = format!("{method} {path}");
+                let res = next.call(req).await;
+                if is_write {
+                    let duration_ms = started.elapsed().as_millis() as i64;
+                    let (result, error_message_owned) = match &res {
+                        Ok(resp) if resp.status().is_success() => ("success", None),
+                        Ok(resp) => ("failure", Some(resp.status().as_str().to_owned())),
+                        Err(e) => ("failure", Some(e.message().to_owned())),
+                    };
+                    let error_message = error_message_owned.as_deref();
+                    self.service
+                        .record_operation(&super::service::OperationLogEntry {
+                            user_id: Some(user.user_id.clone()),
+                            username: Some(user.username.clone()),
+                            module,
+                            operation: Some(operation),
+                            method,
+                            path,
+                            ctx,
+                            result: result.to_owned(),
+                            error_message: error_message.map(str::to_owned),
+                            duration_ms,
+                        })
+                        .await;
+                }
+                res
             }
             Ok(None) => Ok(unauthorized_response()),
             Err(e) => {
@@ -134,6 +165,18 @@ impl Auth {
                     .ends_with(prefix.as_str())
         })
     }
+}
+
+/// 从路径里取模块名：`/api/<module>/...` 的第二段（带 base_path 时找 `api` 后的第一段）。
+fn module_of_path(path: &str) -> Option<String> {
+    let mut segments = path.split('/').filter(|s| !s.is_empty());
+    // 跳到 api 段之后的第一段即模块名。
+    for seg in segments.by_ref() {
+        if seg == "api" {
+            return segments.next().map(str::to_owned);
+        }
+    }
+    None
 }
 
 /// 是否是 `/api/*` 路径（带 base_path 时是 `.../api/...`）。

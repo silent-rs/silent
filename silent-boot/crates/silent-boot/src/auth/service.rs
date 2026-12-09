@@ -5,8 +5,8 @@
 //! 锁定期间直接返回 401 并记登录日志。失败计数在窗口（`auth.failed_window`）内累计，
 //! 窗口外的失败重新计数。
 use super::entity::{
-    rbac_version, sys_group, sys_login_log, sys_menu, sys_role, sys_role_group, sys_role_menu,
-    sys_user, sys_user_group, sys_user_role,
+    rbac_version, sys_group, sys_login_log, sys_menu, sys_operation_log, sys_role, sys_role_group,
+    sys_role_menu, sys_user, sys_user_group, sys_user_role,
 };
 use super::token::{TokenPair, TokenService};
 use super::user::CurrentUser;
@@ -41,6 +41,21 @@ pub struct RequestContext {
     pub user_agent: Option<String>,
     /// 追踪号。
     pub trace_id: Option<String>,
+}
+
+/// 一条操作日志的参数（`record_operation` 用）。
+#[derive(Debug, Clone)]
+pub struct OperationLogEntry {
+    pub user_id: Option<String>,
+    pub username: Option<String>,
+    pub module: Option<String>,
+    pub operation: Option<String>,
+    pub method: String,
+    pub path: String,
+    pub ctx: RequestContext,
+    pub result: String,
+    pub error_message: Option<String>,
+    pub duration_ms: i64,
 }
 
 /// 认证服务。进程内持有一份用户权限快照缓存，靠 `rbac_version` 失效（§7.4）。
@@ -703,6 +718,32 @@ impl AuthService {
         .await;
         if let Err(e) = inserted {
             tracing::warn!(error = %e, "写登录日志失败");
+        }
+    }
+
+    /// 记录一条操作日志（写操作审计）。失败只记警告，不影响主流程。
+    pub async fn record_operation(&self, entry: &OperationLogEntry) {
+        let now = chrono::Local::now().naive_local();
+        let inserted = sys_operation_log::ActiveModel {
+            id: Set(scru128::new_string()),
+            user_id: Set(entry.user_id.clone()),
+            username: Set(entry.username.clone()),
+            module: Set(entry.module.clone()),
+            operation: Set(entry.operation.clone()),
+            method: Set(Some(entry.method.clone())),
+            path: Set(Some(entry.path.clone())),
+            ip: Set(entry.ctx.ip.clone()),
+            user_agent: Set(entry.ctx.user_agent.clone()),
+            trace_id: Set(entry.ctx.trace_id.clone()),
+            result: Set(entry.result.clone()),
+            error_message: Set(entry.error_message.clone()),
+            duration_ms: Set(Some(entry.duration_ms)),
+            created_at: Set(now),
+        }
+        .insert(&self.db)
+        .await;
+        if let Err(e) = inserted {
+            tracing::warn!(error = %e, "写操作日志失败");
         }
     }
 

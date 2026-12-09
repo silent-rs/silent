@@ -692,3 +692,48 @@ async fn admin_crud_and_assignment_flow() {
         .await;
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn write_operations_are_logged_reads_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    create_role_with_perm(&app, "admin", "*:*:*").await;
+    create_user(&app, "judy", "judy-pass-123", Some("admin")).await;
+    let (_, body) = login(&app, "judy", "judy-pass-123").await;
+    let token = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    let auth = format!("Bearer {token}");
+
+    // 写操作：建部门（POST）。
+    let res = TestClient::post("/api/system/group")
+        .header("authorization", &auth)
+        .json(&json!({ "name": "运营部" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+
+    // 读操作：列表（GET）不应记日志。
+    let res = TestClient::get("/api/system/group")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 操作日志应只有写操作那一条。
+    let db = app.state().db.db();
+    let logs = silent_boot::auth::entity::sys_operation_log::Entity::find()
+        .filter(
+            silent_boot::auth::entity::sys_operation_log::Column::Username.eq("judy".to_owned()),
+        )
+        .all(db)
+        .await
+        .expect("operation logs");
+    assert_eq!(logs.len(), 1, "只有写操作应记日志: {logs:?}");
+    let log = &logs[0];
+    assert_eq!(log.result, "success");
+    assert_eq!(log.method.as_deref(), Some("POST"));
+    assert_eq!(log.module.as_deref(), Some("system"));
+    assert!(log.duration_ms.unwrap_or(-1) >= 0);
+}
