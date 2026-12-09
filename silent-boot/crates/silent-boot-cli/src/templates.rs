@@ -84,10 +84,22 @@ pub(crate) fn app() -> Vec<Template> {
             "src/services/article.rs",
             include_str!("../templates/app/src/services/article.rs"),
         ),
-        ("web/.gitignore", include_str!("../templates/app/web/.gitignore")),
-        ("web/package.json", include_str!("../templates/app/web/package.json")),
-        ("web/vite.config.ts", include_str!("../templates/app/web/vite.config.ts")),
-        ("web/tsconfig.json", include_str!("../templates/app/web/tsconfig.json")),
+        (
+            "web/.gitignore",
+            include_str!("../templates/app/web/.gitignore"),
+        ),
+        (
+            "web/package.json",
+            include_str!("../templates/app/web/package.json"),
+        ),
+        (
+            "web/vite.config.ts",
+            include_str!("../templates/app/web/vite.config.ts"),
+        ),
+        (
+            "web/tsconfig.json",
+            include_str!("../templates/app/web/tsconfig.json"),
+        ),
         (
             "web/tsconfig.app.json",
             include_str!("../templates/app/web/tsconfig.app.json"),
@@ -96,7 +108,10 @@ pub(crate) fn app() -> Vec<Template> {
             "web/tsconfig.node.json",
             include_str!("../templates/app/web/tsconfig.node.json"),
         ),
-        ("web/index.html", include_str!("../templates/app/web/index.html")),
+        (
+            "web/index.html",
+            include_str!("../templates/app/web/index.html"),
+        ),
         (
             "web/tailwind.config.js",
             include_str!("../templates/app/web/tailwind.config.js"),
@@ -105,8 +120,14 @@ pub(crate) fn app() -> Vec<Template> {
             "web/postcss.config.js",
             include_str!("../templates/app/web/postcss.config.js"),
         ),
-        ("web/src/main.ts", include_str!("../templates/app/web/src/main.ts")),
-        ("web/src/App.vue", include_str!("../templates/app/web/src/App.vue")),
+        (
+            "web/src/main.ts",
+            include_str!("../templates/app/web/src/main.ts"),
+        ),
+        (
+            "web/src/App.vue",
+            include_str!("../templates/app/web/src/App.vue"),
+        ),
         (
             "web/src/style.css",
             include_str!("../templates/app/web/src/style.css"),
