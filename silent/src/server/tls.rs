@@ -26,6 +26,9 @@ fn ensure_crypto_provider() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
         // 尝试安装 ring 提供者；若已安装则忽略错误。
+        // ring 的 default_provider 已弃用（不支持后量子算法），但本项目只用 ring 后端，
+        // 显式允许这处弃用警告。
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
