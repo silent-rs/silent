@@ -84,9 +84,128 @@ pub(crate) fn app() -> Vec<Template> {
             "src/services/article.rs",
             include_str!("../templates/app/src/services/article.rs"),
         ),
+        ("web/.gitignore", include_str!("../templates/app/web/.gitignore")),
+        ("web/package.json", include_str!("../templates/app/web/package.json")),
+        ("web/vite.config.ts", include_str!("../templates/app/web/vite.config.ts")),
+        ("web/tsconfig.json", include_str!("../templates/app/web/tsconfig.json")),
+        (
+            "web/tsconfig.app.json",
+            include_str!("../templates/app/web/tsconfig.app.json"),
+        ),
+        (
+            "web/tsconfig.node.json",
+            include_str!("../templates/app/web/tsconfig.node.json"),
+        ),
+        ("web/index.html", include_str!("../templates/app/web/index.html")),
+        (
+            "web/tailwind.config.js",
+            include_str!("../templates/app/web/tailwind.config.js"),
+        ),
+        (
+            "web/postcss.config.js",
+            include_str!("../templates/app/web/postcss.config.js"),
+        ),
+        ("web/src/main.ts", include_str!("../templates/app/web/src/main.ts")),
+        ("web/src/App.vue", include_str!("../templates/app/web/src/App.vue")),
+        (
+            "web/src/style.css",
+            include_str!("../templates/app/web/src/style.css"),
+        ),
+        (
+            "web/src/vite-env.d.ts",
+            include_str!("../templates/app/web/src/vite-env.d.ts"),
+        ),
+        (
+            "web/src/api/types.ts",
+            include_str!("../templates/app/web/src/api/types.ts"),
+        ),
+        (
+            "web/src/api/request.ts",
+            include_str!("../templates/app/web/src/api/request.ts"),
+        ),
+        (
+            "web/src/api/index.ts",
+            include_str!("../templates/app/web/src/api/index.ts"),
+        ),
+        (
+            "web/src/stores/auth.ts",
+            include_str!("../templates/app/web/src/stores/auth.ts"),
+        ),
+        (
+            "web/src/router/index.ts",
+            include_str!("../templates/app/web/src/router/index.ts"),
+        ),
+        (
+            "web/src/layouts/MainLayout.vue",
+            include_str!("../templates/app/web/src/layouts/MainLayout.vue"),
+        ),
+        (
+            "web/src/views/LoginView.vue",
+            include_str!("../templates/app/web/src/views/LoginView.vue"),
+        ),
+        (
+            "web/src/views/HomeView.vue",
+            include_str!("../templates/app/web/src/views/HomeView.vue"),
+        ),
+        (
+            "web/src/views/system/UserView.vue",
+            include_str!("../templates/app/web/src/views/system/UserView.vue"),
+        ),
+        (
+            "web/src/views/system/RoleView.vue",
+            include_str!("../templates/app/web/src/views/system/RoleView.vue"),
+        ),
+        (
+            "web/src/views/system/MenuView.vue",
+            include_str!("../templates/app/web/src/views/system/MenuView.vue"),
+        ),
+        (
+            "web/src/views/system/GroupView.vue",
+            include_str!("../templates/app/web/src/views/system/GroupView.vue"),
+        ),
         (
             "web/dist/index.html",
             include_str!("../templates/app/web/dist/index.html"),
+        ),
+        (
+            "web/dist/assets/index-BixFWx9y.js",
+            include_str!("../templates/app/web/dist/assets/index-BixFWx9y.js"),
+        ),
+        (
+            "web/dist/assets/index-SrnXh_ck.css",
+            include_str!("../templates/app/web/dist/assets/index-SrnXh_ck.css"),
+        ),
+        (
+            "web/dist/assets/useMutation-f-GoR7qa.js",
+            include_str!("../templates/app/web/dist/assets/useMutation-f-GoR7qa.js"),
+        ),
+        (
+            "web/dist/assets/LoginView-7CGcFFgl.js",
+            include_str!("../templates/app/web/dist/assets/LoginView-7CGcFFgl.js"),
+        ),
+        (
+            "web/dist/assets/HomeView-BZbCkahf.js",
+            include_str!("../templates/app/web/dist/assets/HomeView-BZbCkahf.js"),
+        ),
+        (
+            "web/dist/assets/MainLayout-CEJmMkxL.js",
+            include_str!("../templates/app/web/dist/assets/MainLayout-CEJmMkxL.js"),
+        ),
+        (
+            "web/dist/assets/UserView-DfXGNV3p.js",
+            include_str!("../templates/app/web/dist/assets/UserView-DfXGNV3p.js"),
+        ),
+        (
+            "web/dist/assets/RoleView-BllcZOgY.js",
+            include_str!("../templates/app/web/dist/assets/RoleView-BllcZOgY.js"),
+        ),
+        (
+            "web/dist/assets/MenuView-CD90Rydu.js",
+            include_str!("../templates/app/web/dist/assets/MenuView-CD90Rydu.js"),
+        ),
+        (
+            "web/dist/assets/GroupView-HrmN2fnc.js",
+            include_str!("../templates/app/web/dist/assets/GroupView-HrmN2fnc.js"),
         ),
         (
             "tests/api.rs",

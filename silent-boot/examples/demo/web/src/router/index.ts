@@ -1,0 +1,72 @@
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/LoginView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/',
+    component: () => import('@/layouts/MainLayout.vue'),
+    children: [
+      {
+        path: '',
+        name: 'home',
+        component: () => import('@/views/HomeView.vue'),
+      },
+      {
+        path: 'system/user',
+        name: 'system-user',
+        component: () => import('@/views/system/UserView.vue'),
+        meta: { perm: 'system:user:list' },
+      },
+      {
+        path: 'system/role',
+        name: 'system-role',
+        component: () => import('@/views/system/RoleView.vue'),
+        meta: { perm: 'system:role:list' },
+      },
+      {
+        path: 'system/menu',
+        name: 'system-menu',
+        component: () => import('@/views/system/MenuView.vue'),
+        meta: { perm: 'system:menu:list' },
+      },
+      {
+        path: 'system/group',
+        name: 'system-group',
+        component: () => import('@/views/system/GroupView.vue'),
+        meta: { perm: 'system:group:list' },
+      },
+    ],
+  },
+]
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes,
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  if (to.meta.public) return true
+  if (!auth.loaded) {
+    try {
+      await auth.fetchMe()
+      await auth.fetchMenus()
+    } catch {
+      return { name: 'login', query: { redirect: to.fullPath } }
+    }
+  }
+  if (!auth.user) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  const perm = to.meta.perm as string | undefined
+  if (perm && !auth.hasPerm(perm)) {
+    return { name: 'home' }
+  }
+  return true
+})
