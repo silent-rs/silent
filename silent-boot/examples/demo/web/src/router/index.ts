@@ -30,12 +30,6 @@ const routes: RouteRecordRaw[] = [
         meta: { perm: 'system:role:list' },
       },
       {
-        path: 'system/menu',
-        name: 'system-menu',
-        component: () => import('@/views/system/MenuView.vue'),
-        meta: { perm: 'system:menu:list' },
-      },
-      {
         path: 'system/group',
         name: 'system-group',
         component: () => import('@/views/system/GroupView.vue'),
@@ -46,12 +40,6 @@ const routes: RouteRecordRaw[] = [
         name: 'system-dict',
         component: () => import('@/views/system/DictView.vue'),
         meta: { perm: 'system:dict:list' },
-      },
-      {
-        path: 'system/config',
-        name: 'system-config',
-        component: () => import('@/views/system/ConfigView.vue'),
-        meta: { perm: 'system:config:list' },
       },
       {
         path: 'system/log',

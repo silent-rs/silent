@@ -99,14 +99,6 @@ export interface DictDataItem {
   remark: string | null
 }
 
-export interface ConfigItem {
-  id: string
-  configKey: string
-  configValue: string
-  isBuiltin: number
-  remark: string | null
-}
-
 export interface OperationLogItem {
   id: string
   userId: string | null

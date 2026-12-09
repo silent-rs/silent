@@ -1,6 +1,5 @@
 import { api } from './request'
 import type {
-  ConfigItem,
   CurrentUser,
   DataTable,
   DictDataItem,
@@ -54,12 +53,9 @@ export const roleApi = {
     api.put<null>(`/api/system/role/${id}/groups`, { groupIds }),
 }
 
+// 菜单管理页面暂时去除：只保留列表读取（动态菜单、角色分配菜单在用）。
 export const menuApi = {
   list: () => api.get<MenuItem[]>('/api/system/menu'),
-  create: (body: Record<string, unknown>) => api.post<MenuItem>('/api/system/menu', body),
-  update: (id: string, body: Record<string, unknown>) =>
-    api.put<MenuItem>(`/api/system/menu/${id}`, body),
-  remove: (id: string) => api.delete<null>(`/api/system/menu/${id}`),
 }
 
 export const groupApi = {
@@ -83,14 +79,6 @@ export const dictApi = {
   updateData: (id: string, body: Record<string, unknown>) =>
     api.put<DictDataItem>(`/api/system/dict/data/${id}`, body),
   removeData: (id: string) => api.delete<null>(`/api/system/dict/data/${id}`),
-}
-
-export const configApi = {
-  list: () => api.get<ConfigItem[]>('/api/system/config'),
-  create: (body: Record<string, unknown>) => api.post<ConfigItem>('/api/system/config', body),
-  update: (id: string, body: Record<string, unknown>) =>
-    api.put<ConfigItem>(`/api/system/config/${id}`, body),
-  remove: (id: string) => api.delete<null>(`/api/system/config/${id}`),
 }
 
 export const logApi = {

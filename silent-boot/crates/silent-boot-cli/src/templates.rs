@@ -177,20 +177,12 @@ pub(crate) fn app() -> Vec<Template> {
             include_str!("../templates/app/web/src/views/system/RoleView.vue"),
         ),
         (
-            "web/src/views/system/MenuView.vue",
-            include_str!("../templates/app/web/src/views/system/MenuView.vue"),
-        ),
-        (
             "web/src/views/system/GroupView.vue",
             include_str!("../templates/app/web/src/views/system/GroupView.vue"),
         ),
         (
             "web/src/views/system/DictView.vue",
             include_str!("../templates/app/web/src/views/system/DictView.vue"),
-        ),
-        (
-            "web/src/views/system/ConfigView.vue",
-            include_str!("../templates/app/web/src/views/system/ConfigView.vue"),
         ),
         (
             "web/src/views/system/LogView.vue",
@@ -209,68 +201,60 @@ pub(crate) fn app() -> Vec<Template> {
             include_str!("../templates/app/web/dist/index.html"),
         ),
         (
-            "web/dist/assets/ConfigView-Zn3RmdXE.js",
-            include_str!("../templates/app/web/dist/assets/ConfigView-Zn3RmdXE.js"),
+            "web/dist/assets/DataView-DjMVvWaL.js",
+            include_str!("../templates/app/web/dist/assets/DataView-DjMVvWaL.js"),
         ),
         (
-            "web/dist/assets/DataView-DVrnPVn-.js",
-            include_str!("../templates/app/web/dist/assets/DataView-DVrnPVn-.js"),
+            "web/dist/assets/DictView-CmJcaTVY.js",
+            include_str!("../templates/app/web/dist/assets/DictView-CmJcaTVY.js"),
         ),
         (
-            "web/dist/assets/DictView-cFwmWkTT.js",
-            include_str!("../templates/app/web/dist/assets/DictView-cFwmWkTT.js"),
+            "web/dist/assets/GroupView-C7DDem3L.js",
+            include_str!("../templates/app/web/dist/assets/GroupView-C7DDem3L.js"),
         ),
         (
-            "web/dist/assets/GroupView-D6bYirGt.js",
-            include_str!("../templates/app/web/dist/assets/GroupView-D6bYirGt.js"),
+            "web/dist/assets/HomeView-BIwW6ICM.js",
+            include_str!("../templates/app/web/dist/assets/HomeView-BIwW6ICM.js"),
         ),
         (
-            "web/dist/assets/HomeView-5lc-2cms.js",
-            include_str!("../templates/app/web/dist/assets/HomeView-5lc-2cms.js"),
+            "web/dist/assets/LogView-DJs_daxP.js",
+            include_str!("../templates/app/web/dist/assets/LogView-DJs_daxP.js"),
         ),
         (
-            "web/dist/assets/LogView-BQk5LJef.js",
-            include_str!("../templates/app/web/dist/assets/LogView-BQk5LJef.js"),
+            "web/dist/assets/LoginView-DW0t0d1q.js",
+            include_str!("../templates/app/web/dist/assets/LoginView-DW0t0d1q.js"),
         ),
         (
-            "web/dist/assets/LoginView-C-ElOwpW.js",
-            include_str!("../templates/app/web/dist/assets/LoginView-C-ElOwpW.js"),
+            "web/dist/assets/MainLayout-BUcHEpLt.js",
+            include_str!("../templates/app/web/dist/assets/MainLayout-BUcHEpLt.js"),
         ),
         (
-            "web/dist/assets/MainLayout-ChQjOSG7.js",
-            include_str!("../templates/app/web/dist/assets/MainLayout-ChQjOSG7.js"),
+            "web/dist/assets/OnlineView-f72Qd-Mm.js",
+            include_str!("../templates/app/web/dist/assets/OnlineView-f72Qd-Mm.js"),
         ),
         (
-            "web/dist/assets/MenuView-B01hFUQI.js",
-            include_str!("../templates/app/web/dist/assets/MenuView-B01hFUQI.js"),
+            "web/dist/assets/RoleView-Dcw4cGxb.js",
+            include_str!("../templates/app/web/dist/assets/RoleView-Dcw4cGxb.js"),
         ),
         (
-            "web/dist/assets/OnlineView-DQ_vCmJq.js",
-            include_str!("../templates/app/web/dist/assets/OnlineView-DQ_vCmJq.js"),
-        ),
-        (
-            "web/dist/assets/RoleView-ClflgOTc.js",
-            include_str!("../templates/app/web/dist/assets/RoleView-ClflgOTc.js"),
-        ),
-        (
-            "web/dist/assets/UserView-zPKv8DG2.js",
-            include_str!("../templates/app/web/dist/assets/UserView-zPKv8DG2.js"),
-        ),
-        (
-            "web/dist/assets/index-BarNi8nS.js",
-            include_str!("../templates/app/web/dist/assets/index-BarNi8nS.js"),
+            "web/dist/assets/UserView-ChrqTgIC.js",
+            include_str!("../templates/app/web/dist/assets/UserView-ChrqTgIC.js"),
         ),
         (
             "web/dist/assets/index-DAYNFMl2.css",
             include_str!("../templates/app/web/dist/assets/index-DAYNFMl2.css"),
         ),
         (
-            "web/dist/assets/useMutation-COKvPOo2.js",
-            include_str!("../templates/app/web/dist/assets/useMutation-COKvPOo2.js"),
+            "web/dist/assets/index-opYxBkUT.js",
+            include_str!("../templates/app/web/dist/assets/index-opYxBkUT.js"),
         ),
         (
-            "web/dist/assets/useQuery-nkJZ4NTw.js",
-            include_str!("../templates/app/web/dist/assets/useQuery-nkJZ4NTw.js"),
+            "web/dist/assets/useMutation-CmxpJvlw.js",
+            include_str!("../templates/app/web/dist/assets/useMutation-CmxpJvlw.js"),
+        ),
+        (
+            "web/dist/assets/useQuery-CbCZdnsF.js",
+            include_str!("../templates/app/web/dist/assets/useQuery-CbCZdnsF.js"),
         ),
         (
             "tests/api.rs",

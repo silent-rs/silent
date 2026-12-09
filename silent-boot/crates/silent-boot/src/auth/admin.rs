@@ -1,24 +1,23 @@
-//! 管理接口：用户、角色、菜单、组、字典、参数、日志、在线用户的 CRUD 与授权。挂在 `/api/system` 下。
+//! 管理接口：用户、角色、组、字典、日志、在线用户的 CRUD 与授权，以及菜单列表读取。挂在 `/api/system` 下。
 //!
 //! 权限码沿用 `system:<资源>:<动作>` 风格（见 `docs/design.md` §7.1）：
 //! - 用户：`system:user:list/create/update/delete/assign/reset-password/force-logout`
 //! - 角色：`system:role:list/create/update/delete/assign`
-//! - 菜单：`system:menu:list/create/update/delete`
+//! - 菜单：`system:menu:list`（只读；菜单管理页面暂时去除，写接口需要时再恢复）
 //! - 组：`system:group:list/create/update/delete`
 //! - 字典：`system:dict:list/create/update/delete`
-//! - 参数：`system:config:list/create/update/delete`
 //! - 日志：`system:log:list`（操作日志与登录日志共用）
 //! - 在线用户：`system:online:list`、`system:online:force-logout`
 //!
 //! 授权变更（分配角色/菜单/组、改角色）由 service 层递增 `rbac_version`，
 //! 其他节点在轮询间隔内感知（§7.4）。
 use super::entity::{
-    sys_config, sys_dict_data, sys_dict_type, sys_group, sys_login_log, sys_menu,
-    sys_operation_log, sys_role, sys_user, sys_user_token,
+    sys_dict_data, sys_dict_type, sys_group, sys_login_log, sys_menu, sys_operation_log, sys_role,
+    sys_user, sys_user_token,
 };
 use super::service::{
-    AuthService, ConfigPatch, DictDataPatch, DictTypePatch, GroupPatch, MenuPatch, NewConfig,
-    NewDictData, NewDictType, NewGroup, NewMenu, NewRole, NewUser, RolePatch, UserPatch,
+    AuthService, DictDataPatch, DictTypePatch, GroupPatch, NewDictData, NewDictType, NewGroup,
+    NewRole, NewUser, RolePatch, UserPatch,
 };
 use super::user::CurrentUser;
 use crate::web::Created;
@@ -216,40 +215,6 @@ impl From<&sys_menu::Model> for MenuDto {
     }
 }
 
-/// 创建菜单请求。
-#[derive(Debug, Deserialize, validator::Validate)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateMenuDto {
-    pub parent_id: Option<String>,
-    #[validate(length(min = 1, max = 64))]
-    pub name: String,
-    #[validate(length(min = 1, max = 1))]
-    pub menu_type: String,
-    pub path: Option<String>,
-    pub component: Option<String>,
-    pub permission: Option<String>,
-    pub icon: Option<String>,
-    pub sort: Option<i32>,
-    pub visible: Option<i8>,
-    pub status: Option<i8>,
-}
-
-/// 更新菜单请求。
-#[derive(Debug, Deserialize, validator::Validate)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateMenuDto {
-    pub parent_id: Option<String>,
-    pub name: Option<String>,
-    pub menu_type: Option<String>,
-    pub path: Option<String>,
-    pub component: Option<String>,
-    pub permission: Option<String>,
-    pub icon: Option<String>,
-    pub sort: Option<i32>,
-    pub visible: Option<i8>,
-    pub status: Option<i8>,
-}
-
 /// 部门视图。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -385,48 +350,6 @@ pub struct UpdateDictDataDto {
     pub value: Option<String>,
     pub sort: Option<i32>,
     pub status: Option<i8>,
-    pub remark: Option<String>,
-}
-
-/// 参数视图。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigDto {
-    pub id: String,
-    pub config_key: String,
-    pub config_value: String,
-    pub is_builtin: i8,
-    pub remark: Option<String>,
-}
-impl From<&sys_config::Model> for ConfigDto {
-    fn from(m: &sys_config::Model) -> Self {
-        Self {
-            id: m.id.clone(),
-            config_key: m.config_key.clone(),
-            config_value: m.config_value.clone(),
-            is_builtin: m.is_builtin,
-            remark: m.remark.clone(),
-        }
-    }
-}
-
-/// 创建参数请求。
-#[derive(Debug, Deserialize, validator::Validate)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateConfigDto {
-    #[validate(length(min = 1, max = 128))]
-    pub config_key: String,
-    #[validate(length(min = 1, max = 4096))]
-    pub config_value: String,
-    pub is_builtin: Option<i8>,
-    pub remark: Option<String>,
-}
-
-/// 更新参数请求（参数键不允许改）。
-#[derive(Debug, Deserialize, validator::Validate)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateConfigDto {
-    pub config_value: Option<String>,
     pub remark: Option<String>,
 }
 
@@ -566,12 +489,9 @@ pub fn routes(service: Arc<AuthService>) -> Route {
                             .append(Route::new("groups").put(assign_groups)),
                     ),
                 )
-                .append(
-                    Route::new("menu")
-                        .get(list_menus)
-                        .post(create_menu)
-                        .append(Route::new("<id>").put(update_menu).delete(delete_menu)),
-                )
+                // 菜单管理页面暂时去除（业务性太强）：只保留列表读取，供动态菜单和角色分配菜单使用；
+                // 菜单数据靠种子/直接写库维护，需要时再恢复写接口。
+                .append(Route::new("menu").get(list_menus))
                 .append(
                     Route::new("group")
                         .get(list_groups)
@@ -597,12 +517,6 @@ pub fn routes(service: Arc<AuthService>) -> Route {
                                         .delete(delete_dict_data),
                                 ),
                         ),
-                )
-                .append(
-                    Route::new("config")
-                        .get(list_configs)
-                        .post(create_config)
-                        .append(Route::new("<id>").put(update_config).delete(delete_config)),
                 )
                 .append(
                     Route::new("log")
@@ -860,76 +774,6 @@ async fn list_menus(
     Ok(Envelope::ok(menus.iter().map(MenuDto::from).collect()))
 }
 
-async fn create_menu(
-    (State(service), ValidatedJson(input), user): (
-        State<Arc<AuthService>>,
-        ValidatedJson<CreateMenuDto>,
-        CurrentUser,
-    ),
-) -> Result<Created<MenuDto>> {
-    user.require("system:menu:create")?;
-    let model = service
-        .create_menu(
-            &NewMenu {
-                parent_id: input.parent_id.clone(),
-                name: input.name.clone(),
-                menu_type: input.menu_type.clone(),
-                path: input.path.clone(),
-                component: input.component.clone(),
-                permission: input.permission.clone(),
-                icon: input.icon.clone(),
-                sort: input.sort.unwrap_or(0),
-                visible: input.visible.unwrap_or(1),
-                status: input.status.unwrap_or(1),
-            },
-            &user.user_id,
-        )
-        .await?;
-    Ok(Created(Envelope::created(MenuDto::from(&model))))
-}
-
-async fn update_menu(
-    (State(service), silent::extractor::Path(id), ValidatedJson(input), user): (
-        State<Arc<AuthService>>,
-        silent::extractor::Path<String>,
-        ValidatedJson<UpdateMenuDto>,
-        CurrentUser,
-    ),
-) -> Result<Envelope<MenuDto>> {
-    user.require("system:menu:update")?;
-    let model = service
-        .update_menu(
-            &id,
-            &MenuPatch {
-                parent_id: input.parent_id.clone(),
-                name: input.name.clone(),
-                menu_type: input.menu_type.clone(),
-                path: input.path.clone(),
-                component: input.component.clone(),
-                permission: input.permission.clone(),
-                icon: input.icon.clone(),
-                sort: input.sort,
-                visible: input.visible,
-                status: input.status,
-            },
-            &user.user_id,
-        )
-        .await?;
-    Ok(Envelope::ok(MenuDto::from(&model)))
-}
-
-async fn delete_menu(
-    (State(service), silent::extractor::Path(id), user): (
-        State<Arc<AuthService>>,
-        silent::extractor::Path<String>,
-        CurrentUser,
-    ),
-) -> Result<Envelope<serde_json::Value>> {
-    user.require("system:menu:delete")?;
-    service.delete_menu(&id, &user.user_id).await?;
-    Ok(Envelope::ok(serde_json::Value::Null))
-}
-
 // ---------- 部门 ----------
 
 async fn list_groups(
@@ -1135,72 +979,6 @@ async fn delete_dict_data(
 ) -> Result<Envelope<serde_json::Value>> {
     user.require("system:dict:delete")?;
     service.delete_dict_data(&id, &user.user_id).await?;
-    Ok(Envelope::ok(serde_json::Value::Null))
-}
-
-// ---------- 参数 ----------
-
-async fn list_configs(
-    (State(service), user): (State<Arc<AuthService>>, CurrentUser),
-) -> Result<Envelope<Vec<ConfigDto>>> {
-    user.require("system:config:list")?;
-    let rows = service.list_configs().await?;
-    Ok(Envelope::ok(rows.iter().map(ConfigDto::from).collect()))
-}
-
-async fn create_config(
-    (State(service), ValidatedJson(input), user): (
-        State<Arc<AuthService>>,
-        ValidatedJson<CreateConfigDto>,
-        CurrentUser,
-    ),
-) -> Result<Created<ConfigDto>> {
-    user.require("system:config:create")?;
-    let model = service
-        .create_config(
-            &NewConfig {
-                config_key: input.config_key.clone(),
-                config_value: input.config_value.clone(),
-                is_builtin: input.is_builtin.unwrap_or(0),
-                remark: input.remark.clone(),
-            },
-            &user.user_id,
-        )
-        .await?;
-    Ok(Created(Envelope::created(ConfigDto::from(&model))))
-}
-
-async fn update_config(
-    (State(service), silent::extractor::Path(id), ValidatedJson(input), user): (
-        State<Arc<AuthService>>,
-        silent::extractor::Path<String>,
-        ValidatedJson<UpdateConfigDto>,
-        CurrentUser,
-    ),
-) -> Result<Envelope<ConfigDto>> {
-    user.require("system:config:update")?;
-    let model = service
-        .update_config(
-            &id,
-            &ConfigPatch {
-                config_value: input.config_value.clone(),
-                remark: input.remark.clone(),
-            },
-            &user.user_id,
-        )
-        .await?;
-    Ok(Envelope::ok(ConfigDto::from(&model)))
-}
-
-async fn delete_config(
-    (State(service), silent::extractor::Path(id), user): (
-        State<Arc<AuthService>>,
-        silent::extractor::Path<String>,
-        CurrentUser,
-    ),
-) -> Result<Envelope<serde_json::Value>> {
-    user.require("system:config:delete")?;
-    service.delete_config(&id, &user.user_id).await?;
     Ok(Envelope::ok(serde_json::Value::Null))
 }
 

@@ -66,4 +66,5 @@
 9. [x] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通、版本失效；OIDC mock IdP 全流程
 10. [x] OIDC client（`oidc` feature）：授权码 + PKCE、发现文档缓存、ID Token 验签、自动建用户
 11. [x] 系统数据管理：字典类型/数据、参数的 CRUD，操作日志与登录日志查询，在线用户列表与强制下线（权限码 `system:dict:*`、`system:config:*`、`system:log:list`、`system:online:*`）；前端新增字典、参数、日志、在线用户四页
+    - 注：参数管理与菜单管理页面/写接口已暂时去除（业务性太强，需要时再恢复）；菜单只保留列表读取（动态菜单、角色分配菜单在用），参数接口整段删除；service 层方法保留
 12. [x] 通用数据管理（`data-admin` feature）：按库结构对业务表动态增删改查（`/api/data/*`，权限码 `system:data:*`），表结构由 sea-schema 发现、数据操作由 sea-query 动态语句执行；排除迁移跟踪表与全部系统表（用户/角色/组/日志等已有专用页）；有 `deleted_at` 列时软删除，审计列服务端写入；前端新增数据管理页（表列表 → 行列表 → 编辑弹窗）；表/列中文名来自数据库注释（迁移用 `commented_column`/`commented_table` helper：MySQL 写真实 COMMENT，SQLite/PostgreSQL 写 `-- 注释` 进建表 SQL 后解析读回），无注释回退字段名

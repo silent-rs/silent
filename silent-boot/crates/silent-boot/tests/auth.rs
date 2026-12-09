@@ -593,15 +593,34 @@ async fn admin_crud_and_assignment_flow() {
     let group: serde_json::Value = res.json().await;
     let group_id = group["data"]["id"].as_str().expect("group id").to_owned();
 
-    // 建菜单（按钮权限）。
-    let res = TestClient::post("/api/system/menu")
-        .header("authorization", &auth)
-        .json(&json!({ "name": "文章列表", "menuType": "F", "permission": "article:list", "sort": 1 }))
-        .send(app.router())
-        .await;
-    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
-    let menu: serde_json::Value = res.json().await;
-    let menu_id = menu["data"]["id"].as_str().expect("menu id").to_owned();
+    // 建菜单（按钮权限）：菜单管理接口已暂时去除，直接写库建一行。
+    let menu_id = {
+        let db = app.state().db.db();
+        let now = chrono::Local::now().naive_local();
+        let id = scru128::new_string();
+        sys_menu::ActiveModel {
+            id: Set(id.clone()),
+            parent_id: Set(None),
+            name: Set("文章列表".to_owned()),
+            menu_type: Set("F".to_owned()),
+            path: Set(None),
+            component: Set(None),
+            permission: Set(Some("article:list".to_owned())),
+            icon: Set(None),
+            sort: Set(1),
+            visible: Set(1),
+            status: Set(1),
+            created_by: Set(None),
+            updated_by: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(db)
+        .await
+        .expect("insert menu");
+        id
+    };
 
     // 建角色并分配菜单。
     let res = TestClient::post("/api/system/role")
@@ -738,7 +757,7 @@ async fn write_operations_are_logged_reads_are_not() {
     assert!(log.duration_ms.unwrap_or(-1) >= 0);
 }
 #[tokio::test]
-async fn dict_config_log_and_online_flow() {
+async fn dict_log_and_online_flow() {
     let dir = tempfile::tempdir().unwrap();
     let app = build(dir.path()).await;
     create_role_with_perm(&app, "admin", "*:*:*").await;
@@ -806,27 +825,12 @@ async fn dict_config_log_and_online_flow() {
         "{}",
         res.text().await
     );
-    // 参数：建、重复键 409、更新、删除。
-    let res = TestClient::post("/api/system/config")
+    // 参数管理已暂时去除：接口应 404。
+    let res = TestClient::get("/api/system/config")
         .header("authorization", &auth)
-        .json(&json!({ "configKey": "site.name", "configValue": "demo" }))
         .send(app.router())
         .await;
-    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
-    let config: serde_json::Value = res.json().await;
-    let config_id = config["data"]["id"].as_str().expect("config id").to_owned();
-    let res = TestClient::post("/api/system/config")
-        .header("authorization", &auth)
-        .json(&json!({ "configKey": "site.name", "configValue": "other" }))
-        .send(app.router())
-        .await;
-    assert_eq!(res.status(), StatusCode::CONFLICT, "{}", res.text().await);
-    let res = TestClient::put(&format!("/api/system/config/{config_id}"))
-        .header("authorization", &auth)
-        .json(&json!({ "configValue": "demo2" }))
-        .send(app.router())
-        .await;
-    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    assert_eq!(res.status(), StatusCode::NOT_FOUND, "{}", res.text().await);
     // 日志查询：操作日志应能查到刚才的写操作，登录日志应有 kate 的成功记录。
     let res = TestClient::get("/api/system/log/operation?keyword=kate")
         .header("authorization", &auth)
@@ -883,11 +887,6 @@ async fn dict_config_log_and_online_flow() {
         .to_owned();
     let auth = format!("Bearer {leo_token}");
     let res = TestClient::delete(&format!("/api/system/dict/data/{dict_data_id}"))
-        .header("authorization", &auth)
-        .send(app.router())
-        .await;
-    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
-    let res = TestClient::delete(&format!("/api/system/config/{config_id}"))
         .header("authorization", &auth)
         .send(app.router())
         .await;
