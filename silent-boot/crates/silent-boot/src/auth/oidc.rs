@@ -110,11 +110,25 @@ impl OidcClient {
                 self.config.client_secret.clone(),
             ))
         };
+        // 按发现文档选 token 端点认证方式：优先 client_secret_post（请求体），
+        // 其次 client_secret_basic（HTTP Basic）。有些 IdP 只支持其中一种，
+        // 用错会被拒绝并返回非 JSON 错误体（例如纯文本 invalid_request）。
+        let auth_type = match metadata.token_endpoint_auth_methods_supported() {
+            Some(methods)
+                if methods
+                    .iter()
+                    .any(|m| *m == openidconnect::core::CoreClientAuthMethod::ClientSecretPost) =>
+            {
+                openidconnect::AuthType::RequestBody
+            }
+            _ => openidconnect::AuthType::BasicAuth,
+        };
         let client = openidconnect::core::CoreClient::from_provider_metadata(
             metadata,
             openidconnect::ClientId::new(self.config.client_id.clone()),
             secret,
         )
+        .set_auth_type(auth_type)
         .set_redirect_uri(
             openidconnect::RedirectUrl::new(self.config.redirect_uri.clone())
                 .map_err(AppError::internal)?,
@@ -250,7 +264,16 @@ impl OidcClient {
             ))
             .request_async(&self.http)
             .await
-            .map_err(|e| AppError::bad_request(format!("换取令牌失败：{e}")))
+            .map_err(|e| {
+                // Parse 错误里带着 IdP 的原始响应，打到日志里方便定位非标准响应。
+                if let openidconnect::RequestTokenError::Parse(_, raw) = &e {
+                    tracing::warn!(
+                        raw = %String::from_utf8_lossy(raw),
+                        "token 端点返回了无法解析的响应"
+                    );
+                }
+                AppError::bad_request(format!("换取令牌失败：{e}"))
+            })
     }
 
     async fn fetch_user_info(

@@ -27,7 +27,7 @@ pub(crate) fn app() -> Vec<Template> {
         ),
         (
             "config/app.toml",
-            include_str!("../templates/app/config/app.toml"),
+            include_str!("../templates/app/config/app.toml.template"),
         ),
         (
             "migration/Cargo.toml",

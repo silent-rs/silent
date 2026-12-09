@@ -20,17 +20,17 @@ auto_apply = "never"
 
 # 认证与 RBAC（M2）。enabled = true 后框架挂载登录/刷新/登出接口，
 # /api/* 默认拒绝未登录请求；首次启动没有用户时引导创建管理员（随机密码只打印一次）。
-# [auth]
-# enabled = true
-# access_ttl = "2h"
-# refresh_ttl = "7d"
-# max_failed_attempts = 5
-# [auth.oidc]
-# enabled = true
-# issuer = "https://accounts.example.com"
-# client_id = "your-client-id"
+[auth]
+enabled = true
+access_ttl = "2h"
+refresh_ttl = "7d"
+max_failed_attempts = 5
+[auth.oidc]
+enabled = true
+issuer = "https://user.tisshue.com"
+client_id = "app_03fvj9rqc0n9zrb8vxv5grie4"
 # client_secret = ""            # 只用环境变量 APP__AUTH__OIDC__CLIENT_SECRET 注入，不要写进仓库
-# redirect_uri = "http://localhost:8080/api/auth/oidc/callback"
+redirect_uri = "http://localhost:8080/api/auth/oidc/callback"
 # 前端开发服务器跑在别的端口时打开 CORS。
 # [cors]
 # allowed_origins = ["http://localhost:5173"]
