@@ -54,8 +54,8 @@ pub struct MeDto {
     pub username: String,
     /// 显示名。
     pub nickname: Option<String>,
-    /// 所属部门 ID。
-    pub dept_id: Option<String>,
+    /// 主组 ID。
+    pub group_id: Option<String>,
     /// 角色编码。
     pub roles: Vec<String>,
     /// 权限码。
@@ -70,7 +70,7 @@ impl From<&CurrentUser> for MeDto {
             user_id: user.user_id.clone(),
             username: user.username.clone(),
             nickname: user.nickname.clone(),
-            dept_id: user.dept_id.clone(),
+            group_id: user.group_id.clone(),
             roles: user.roles.iter().cloned().collect(),
             perms: user.perms.iter().cloned().collect(),
             data_scope: user.data_scope,

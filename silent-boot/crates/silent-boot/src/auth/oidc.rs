@@ -332,7 +332,7 @@ impl OidcClient {
         let placeholder = super::service::unusable_password_hash();
         sys_user::ActiveModel {
             id: Set(user_id.clone()),
-            dept_id: Set(None),
+            group_id: Set(None),
             username: Set(username),
             nickname: Set(nickname.map(str::to_owned)),
             email: Set(email.map(str::to_owned)),

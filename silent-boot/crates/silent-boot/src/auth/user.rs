@@ -19,17 +19,17 @@ pub struct CurrentUser {
     pub username: String,
     /// 显示名。
     pub nickname: Option<String>,
-    /// 所属部门 ID。
-    pub dept_id: Option<String>,
+    /// 主组 ID（`sys_user.group_id`）。
+    pub group_id: Option<String>,
     /// 角色编码集合。
     pub roles: BTreeSet<String>,
     /// 权限码集合，例如 `system:user:list`。
     pub perms: BTreeSet<String>,
-    /// 数据范围：1 全部、2 自定义、3 本部门、4 本部门及以下、5 仅本人。
+    /// 数据范围：1 全部、2 自定义组、3 本组、4 本组及以下、5 仅本人。
     /// 多个角色取最宽的（数值最小）。
     pub data_scope: i8,
-    /// 自定义数据范围的部门集合（`data_scope = 2` 时用）。
-    pub dept_ids: BTreeSet<String>,
+    /// 自定义数据范围的组集合（`data_scope = 2` 时用，来自 `sys_role_group`）。
+    pub group_ids: BTreeSet<String>,
     /// 本次请求用的访问令牌明文（登出时撤销它）。不写日志。
     pub access_token: Option<String>,
 }
@@ -54,19 +54,19 @@ impl CurrentUser {
         }
     }
 
-    /// 数据范围换算成部门集合：`None` 表示全部部门（不加过滤），
-    /// `Some(集合)` 表示只看这些部门，`Some(空集)` 表示仅本人（由 service 再按 `created_by` 过滤）。
+    /// 数据范围换算成组集合：`None` 表示全部（不加过滤），
+    /// `Some(集合)` 表示只看这些组，`Some(空集)` 表示仅本人（由 service 再按 `created_by` 过滤）。
     ///
-    /// 部门树展开（本部门及以下）需要查库，放在 service 层；这里只处理不需要查库的三种。
-    pub fn dept_filter(&self) -> Option<BTreeSet<String>> {
+    /// 组树展开（本组及以下）需要查库，放在 service 层；这里只处理不需要查库的三种。
+    pub fn group_filter(&self) -> Option<BTreeSet<String>> {
         match self.data_scope {
             1 => None,
-            2 => Some(self.dept_ids.clone()),
-            3 => match &self.dept_id {
-                Some(dept) => Some(BTreeSet::from([dept.clone()])),
+            2 => Some(self.group_ids.clone()),
+            3 => match &self.group_id {
+                Some(group) => Some(BTreeSet::from([group.clone()])),
                 None => Some(BTreeSet::new()),
             },
-            // 4 本部门及以下：service 层展开子树后调用 `with_dept_ids`。
+            // 4 本组及以下：service 层展开子树后调用 `with_group_ids`。
             5 => Some(BTreeSet::new()),
             _ => Some(BTreeSet::new()),
         }
@@ -96,11 +96,11 @@ mod tests {
             user_id: "u1".to_owned(),
             username: "alice".to_owned(),
             nickname: None,
-            dept_id: Some("d1".to_owned()),
+            group_id: Some("g1".to_owned()),
             roles: roles.iter().map(|s| s.to_string()).collect(),
             perms: perms.iter().map(|s| s.to_string()).collect(),
             data_scope: 5,
-            dept_ids: BTreeSet::new(),
+            group_ids: BTreeSet::new(),
             access_token: None,
         }
     }
@@ -124,16 +124,16 @@ mod tests {
     }
 
     #[test]
-    fn dept_filter_by_scope() {
+    fn group_filter_by_scope() {
         let mut u = user(&[], &[]);
         u.data_scope = 1;
-        assert_eq!(u.dept_filter(), None);
+        assert_eq!(u.group_filter(), None);
         u.data_scope = 3;
-        assert_eq!(u.dept_filter(), Some(BTreeSet::from(["d1".to_owned()])));
+        assert_eq!(u.group_filter(), Some(BTreeSet::from(["g1".to_owned()])));
         u.data_scope = 5;
-        assert_eq!(u.dept_filter(), Some(BTreeSet::new()));
+        assert_eq!(u.group_filter(), Some(BTreeSet::new()));
         u.data_scope = 2;
-        u.dept_ids = BTreeSet::from(["d2".to_owned()]);
-        assert_eq!(u.dept_filter(), Some(BTreeSet::from(["d2".to_owned()])));
+        u.group_ids = BTreeSet::from(["g2".to_owned()]);
+        assert_eq!(u.group_filter(), Some(BTreeSet::from(["g2".to_owned()])));
     }
 }

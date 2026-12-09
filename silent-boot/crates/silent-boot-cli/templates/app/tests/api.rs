@@ -90,7 +90,7 @@ async fn seed_admin_and_login(app: &silent_boot::app::App) -> String {
     let hash = silent::prelude::argon2::make_password("admin-pass".to_owned()).expect("hash");
     sys_user::ActiveModel {
         id: Set(user_id.clone()),
-        dept_id: Set(None),
+        group_id: Set(None),
         username: Set("admin".to_owned()),
         nickname: Set(None),
         email: Set(None),

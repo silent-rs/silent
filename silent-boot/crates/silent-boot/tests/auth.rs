@@ -77,7 +77,7 @@ async fn create_user(
     let user_id = scru128::new_string();
     sys_user::ActiveModel {
         id: Set(user_id.clone()),
-        dept_id: Set(None),
+        group_id: Set(None),
         username: Set(username.to_owned()),
         nickname: Set(None),
         email: Set(None),
@@ -567,4 +567,128 @@ async fn session_cookie_keeps_login_state_without_bearer_or_token_cookie() {
         .send(app.router())
         .await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn admin_crud_and_assignment_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    // 管理员（admin 角色，通配权限）。
+    create_role_with_perm(&app, "admin", "*:*:*").await;
+    create_user(&app, "root", "root-pass-123", Some("admin")).await;
+    let (_, body) = login(&app, "root", "root-pass-123").await;
+    let token = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    let auth = format!("Bearer {token}");
+
+    // 建部门。
+    let res = TestClient::post("/api/system/group")
+        .header("authorization", &auth)
+        .json(&json!({ "name": "研发部", "sort": 1 }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let group: serde_json::Value = res.json().await;
+    let group_id = group["data"]["id"].as_str().expect("group id").to_owned();
+
+    // 建菜单（按钮权限）。
+    let res = TestClient::post("/api/system/menu")
+        .header("authorization", &auth)
+        .json(&json!({ "name": "文章列表", "menuType": "F", "permission": "article:list", "sort": 1 }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let menu: serde_json::Value = res.json().await;
+    let menu_id = menu["data"]["id"].as_str().expect("menu id").to_owned();
+
+    // 建角色并分配菜单。
+    let res = TestClient::post("/api/system/role")
+        .header("authorization", &auth)
+        .json(&json!({ "name": "编辑", "code": "editor", "dataScope": 5 }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let role: serde_json::Value = res.json().await;
+    let role_id = role["data"]["id"].as_str().expect("role id").to_owned();
+    let res = TestClient::put(&format!("/api/system/role/{role_id}/menus"))
+        .header("authorization", &auth)
+        .json(&json!({ "menuIds": [menu_id] }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+
+    // 建用户并分配角色。
+    let res = TestClient::post("/api/system/user")
+        .header("authorization", &auth)
+        .json(&json!({ "username": "ivan", "password": "ivan-pass-123", "groupId": group_id }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let user: serde_json::Value = res.json().await;
+    let user_id = user["data"]["id"].as_str().expect("user id").to_owned();
+    let res = TestClient::put(&format!("/api/system/user/{user_id}/roles"))
+        .header("authorization", &auth)
+        .json(&json!({ "roleCodes": ["editor"] }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+
+    // ivan 登录后应有 article:list 权限（通过角色菜单）。
+    let (_, body) = login(&app, "ivan", "ivan-pass-123").await;
+    let ivan_token = body["data"]["accessToken"]
+        .as_str()
+        .expect("ivan access")
+        .to_owned();
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {ivan_token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let me: serde_json::Value = res.json().await;
+    assert!(
+        me["data"]["perms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "article:list"),
+        "{me}"
+    );
+
+    // 无权限用户调管理接口应 403。
+    let res = TestClient::get("/api/system/user")
+        .header("authorization", format!("Bearer {ivan_token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 强制下线 ivan 后其令牌失效。
+    let res = TestClient::post(&format!("/api/system/user/{user_id}/force-logout"))
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {ivan_token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 列表接口可用。
+    let res = TestClient::get("/api/system/role")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = TestClient::get("/api/system/menu")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = TestClient::get("/api/system/group")
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
 }

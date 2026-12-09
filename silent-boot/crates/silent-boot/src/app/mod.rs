@@ -430,6 +430,7 @@ fn assemble(
     #[cfg(feature = "auth")]
     if let Some(service) = &auth_service {
         nodes.push(crate::auth::http::routes(service.clone()));
+        nodes.push(crate::auth::admin::routes(service.clone()));
     }
     #[cfg(feature = "oidc")]
     if let (Some(client), Some(service)) = (&oidc_client, &auth_service) {

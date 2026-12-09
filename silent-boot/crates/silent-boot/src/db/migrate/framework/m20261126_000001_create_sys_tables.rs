@@ -30,7 +30,7 @@ enum Audit {
 enum SysUser {
     Table,
     Id,
-    DeptId,
+    GroupId,
     Username,
     Nickname,
     Email,
@@ -72,7 +72,7 @@ enum SysMenu {
 }
 
 #[derive(DeriveIden)]
-enum SysDept {
+enum SysGroup {
     Table,
     Id,
     ParentId,
@@ -96,10 +96,16 @@ enum SysRoleMenu {
 }
 
 #[derive(DeriveIden)]
-enum SysRoleDept {
+enum SysRoleGroup {
     Table,
     RoleId,
-    DeptId,
+    GroupId,
+}
+#[derive(DeriveIden)]
+enum SysUserGroup {
+    Table,
+    UserId,
+    GroupId,
 }
 
 #[derive(DeriveIden)]
@@ -231,7 +237,7 @@ crate::migration! {
             Table::create()
                 .table(SysUser::Table)
                 .col(ColumnDef::new(SysUser::Id).string().not_null().primary_key())
-                .col(ColumnDef::new(SysUser::DeptId).string())
+                .col(ColumnDef::new(SysUser::GroupId).string())
                 .col(ColumnDef::new(SysUser::Username).string().not_null())
                 .col(ColumnDef::new(SysUser::Nickname).string())
                 .col(ColumnDef::new(SysUser::Email).string())
@@ -290,15 +296,15 @@ crate::migration! {
                 .col(ColumnDef::new(SysMenu::Status).tiny_integer().not_null().default(1))
         ).to_owned()).await?;
 
-        // ---- sys_dept ----
+        // ---- sys_group（通用用户组：部门/团队/项目组都是它） ----
         manager.create_table(audit_cols!(
             Table::create()
-                .table(SysDept::Table)
-                .col(ColumnDef::new(SysDept::Id).string().not_null().primary_key())
-                .col(ColumnDef::new(SysDept::ParentId).string())
-                .col(ColumnDef::new(SysDept::Name).string().not_null())
-                .col(ColumnDef::new(SysDept::Sort).integer().not_null().default(0))
-                .col(ColumnDef::new(SysDept::Status).tiny_integer().not_null().default(1))
+                .table(SysGroup::Table)
+                .col(ColumnDef::new(SysGroup::Id).string().not_null().primary_key())
+                .col(ColumnDef::new(SysGroup::ParentId).string())
+                .col(ColumnDef::new(SysGroup::Name).string().not_null())
+                .col(ColumnDef::new(SysGroup::Sort).integer().not_null().default(0))
+                .col(ColumnDef::new(SysGroup::Status).tiny_integer().not_null().default(1))
         ).to_owned()).await?;
 
         // ---- 关联表（无审计列，纯关系） ----
@@ -328,13 +334,25 @@ crate::migration! {
         ).await?;
         manager.create_table(
             Table::create()
-                .table(SysRoleDept::Table)
-                .col(ColumnDef::new(SysRoleDept::RoleId).string().not_null())
-                .col(ColumnDef::new(SysRoleDept::DeptId).string().not_null())
+                .table(SysRoleGroup::Table)
+                .col(ColumnDef::new(SysRoleGroup::RoleId).string().not_null())
+                .col(ColumnDef::new(SysRoleGroup::GroupId).string().not_null())
                 .primary_key(
                     Index::create()
-                        .col(SysRoleDept::RoleId)
-                        .col(SysRoleDept::DeptId),
+                        .col(SysRoleGroup::RoleId)
+                        .col(SysRoleGroup::GroupId),
+                )
+                .to_owned(),
+        ).await?;
+        manager.create_table(
+            Table::create()
+                .table(SysUserGroup::Table)
+                .col(ColumnDef::new(SysUserGroup::UserId).string().not_null())
+                .col(ColumnDef::new(SysUserGroup::GroupId).string().not_null())
+                .primary_key(
+                    Index::create()
+                        .col(SysUserGroup::UserId)
+                        .col(SysUserGroup::GroupId),
                 )
                 .to_owned(),
         ).await?;
@@ -520,10 +538,11 @@ crate::migration! {
         manager.drop_table(Table::drop().table(SysConfig::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(SysDictData::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(SysDictType::Table).to_owned()).await?;
-        manager.drop_table(Table::drop().table(SysRoleDept::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(SysRoleGroup::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(SysRoleMenu::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(SysUserGroup::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(SysUserRole::Table).to_owned()).await?;
-        manager.drop_table(Table::drop().table(SysDept::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(SysGroup::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(SysMenu::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(SysRole::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(SysUser::Table).to_owned()).await?;

@@ -5,8 +5,8 @@
 //! 锁定期间直接返回 401 并记登录日志。失败计数在窗口（`auth.failed_window`）内累计，
 //! 窗口外的失败重新计数。
 use super::entity::{
-    rbac_version, sys_dept, sys_login_log, sys_menu, sys_role, sys_role_dept, sys_role_menu,
-    sys_user, sys_user_role,
+    rbac_version, sys_group, sys_login_log, sys_menu, sys_role, sys_role_group, sys_role_menu,
+    sys_user, sys_user_group, sys_user_role,
 };
 use super::token::{TokenPair, TokenService};
 use super::user::CurrentUser;
@@ -14,8 +14,8 @@ use crate::config::{AuthConfig, RbacConfig, ip_in_cidr, parse_ip_or_cidr};
 use crate::web::error::{AppError, AppResult};
 use chrono::NaiveDateTime;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, ModelTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, Set,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -62,6 +62,90 @@ impl std::fmt::Debug for AuthService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthService").finish_non_exhaustive()
     }
+}
+
+/// 创建用户参数。
+#[derive(Debug, Clone)]
+pub struct NewUser {
+    pub username: String,
+    pub password: String,
+    pub nickname: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub group_id: Option<String>,
+    pub status: i8,
+}
+/// 更新用户参数（None 表示不改）。
+#[derive(Debug, Clone, Default)]
+pub struct UserPatch {
+    pub nickname: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub group_id: Option<String>,
+    pub status: Option<i8>,
+}
+/// 创建角色参数。
+#[derive(Debug, Clone)]
+pub struct NewRole {
+    pub name: String,
+    pub code: String,
+    pub sort: i32,
+    pub status: i8,
+    pub data_scope: i8,
+    pub remark: Option<String>,
+}
+/// 更新角色参数（None 表示不改）。
+#[derive(Debug, Clone, Default)]
+pub struct RolePatch {
+    pub name: Option<String>,
+    pub sort: Option<i32>,
+    pub status: Option<i8>,
+    pub data_scope: Option<i8>,
+    pub remark: Option<String>,
+}
+/// 创建菜单参数。
+#[derive(Debug, Clone)]
+pub struct NewMenu {
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub menu_type: String,
+    pub path: Option<String>,
+    pub component: Option<String>,
+    pub permission: Option<String>,
+    pub icon: Option<String>,
+    pub sort: i32,
+    pub visible: i8,
+    pub status: i8,
+}
+/// 更新菜单参数（None 表示不改）。
+#[derive(Debug, Clone, Default)]
+pub struct MenuPatch {
+    pub parent_id: Option<String>,
+    pub name: Option<String>,
+    pub menu_type: Option<String>,
+    pub path: Option<String>,
+    pub component: Option<String>,
+    pub permission: Option<String>,
+    pub icon: Option<String>,
+    pub sort: Option<i32>,
+    pub visible: Option<i8>,
+    pub status: Option<i8>,
+}
+/// 创建组参数。
+#[derive(Debug, Clone)]
+pub struct NewGroup {
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub sort: i32,
+    pub status: i8,
+}
+/// 更新组参数（None 表示不改）。
+#[derive(Debug, Clone, Default)]
+pub struct GroupPatch {
+    pub parent_id: Option<String>,
+    pub name: Option<String>,
+    pub sort: Option<i32>,
+    pub status: Option<i8>,
 }
 
 impl AuthService {
@@ -303,7 +387,7 @@ impl AuthService {
         let mut roles = BTreeSet::new();
         let mut perms = BTreeSet::new();
         let mut data_scope: i8 = 5;
-        let mut dept_ids = BTreeSet::new();
+        let mut group_ids = BTreeSet::new();
         if !role_ids.is_empty() {
             let role_rows = sys_role::Entity::find()
                 .filter(sys_role::Column::Id.is_in(role_ids.clone()))
@@ -345,22 +429,30 @@ impl AuthService {
                         }
                     }
                 }
-                let dept_links = sys_role_dept::Entity::find()
-                    .filter(sys_role_dept::Column::RoleId.is_in(enabled_role_ids))
+                let group_links = sys_role_group::Entity::find()
+                    .filter(sys_role_group::Column::RoleId.is_in(enabled_role_ids))
                     .all(&self.db)
                     .await?;
-                dept_ids = dept_links.into_iter().map(|row| row.dept_id).collect();
+                group_ids = group_links.into_iter().map(|row| row.group_id).collect();
             }
+        }
+        // 用户直接所属的组（多对多）也并入数据范围集合。
+        let user_groups = sys_user_group::Entity::find()
+            .filter(sys_user_group::Column::UserId.eq(user_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        for link in user_groups {
+            group_ids.insert(link.group_id);
         }
         Ok(CurrentUser {
             user_id: user.id,
             username: user.username,
             nickname: user.nickname,
-            dept_id: user.dept_id,
+            group_id: user.group_id,
             roles,
             perms,
             data_scope,
-            dept_ids,
+            group_ids,
             access_token: None,
         })
     }
@@ -428,15 +520,15 @@ impl AuthService {
         Ok(())
     }
 
-    /// 部门子树展开：`data_scope = 4`（本部门及以下）时把部门集合展开成子树。
-    /// 返回包含根部门在内的全部后代部门 ID。
-    pub async fn expand_dept_tree(&self, root_id: &str) -> AppResult<BTreeSet<String>> {
+    /// 组子树展开：`data_scope = 4`（本组及以下）时把组集合展开成子树。
+    /// 返回包含根组在内的全部后代组 ID。
+    pub async fn expand_group_tree(&self, root_id: &str) -> AppResult<BTreeSet<String>> {
         let mut result = BTreeSet::from([root_id.to_owned()]);
         let mut frontier = vec![root_id.to_owned()];
         while let Some(parent) = frontier.pop() {
-            let children = sys_dept::Entity::find()
-                .filter(sys_dept::Column::ParentId.eq(parent))
-                .filter(sys_dept::Column::DeletedAt.is_null())
+            let children = sys_group::Entity::find()
+                .filter(sys_group::Column::ParentId.eq(parent))
+                .filter(sys_group::Column::DeletedAt.is_null())
                 .all(&self.db)
                 .await?;
             for child in children {
@@ -471,7 +563,7 @@ impl AuthService {
         let admin_id = scru128::new_string();
         let inserted = sys_user::ActiveModel {
             id: Set(admin_id.clone()),
-            dept_id: Set(None),
+            group_id: Set(None),
             username: Set(self.auth.bootstrap_username.clone()),
             nickname: Set(Some("管理员".to_owned())),
             email: Set(None),
@@ -612,6 +704,571 @@ impl AuthService {
         if let Err(e) = inserted {
             tracing::warn!(error = %e, "写登录日志失败");
         }
+    }
+
+    // ---------- 管理 API（用户 / 角色 / 菜单 / 部门） ----------
+    //
+    // 授权变更（分配角色、分配菜单、改数据范围）后统一递增 rbac_version，
+    // 其他节点在轮询间隔内感知并清缓存（§7.4）。本节点立即失效相关用户快照。
+
+    /// 用户列表（分页 + 关键字搜索）。返回 (总数, 当前页用户, 每人的角色编码)。
+    pub async fn list_users(
+        &self,
+        keyword: Option<&str>,
+        page: &crate::web::pagination::PageQuery,
+    ) -> AppResult<crate::web::pagination::PageResult<sys_user::Model>> {
+        let mut select = sys_user::Entity::find().filter(sys_user::Column::DeletedAt.is_null());
+        if let Some(kw) = keyword.filter(|s| !s.is_empty()) {
+            select = select.filter(
+                sys_user::Column::Username
+                    .contains(kw)
+                    .or(sys_user::Column::Nickname.contains(kw))
+                    .or(sys_user::Column::Email.contains(kw)),
+            );
+        }
+        let select = select.order_by_desc(sys_user::Column::CreatedAt);
+        crate::web::pagination::paginate(&self.db, select, page, |m| m)
+            .await
+            .map_err(AppError::from)
+    }
+
+    /// 用户详情（含角色编码列表）。
+    pub async fn get_user(&self, user_id: &str) -> AppResult<(sys_user::Model, Vec<String>)> {
+        let user = sys_user::Entity::find_by_id(user_id.to_owned())
+            .filter(sys_user::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("用户"))?;
+        let roles = self.role_codes_of_user(&user.id).await?;
+        Ok((user, roles))
+    }
+
+    async fn role_codes_of_user(&self, user_id: &str) -> AppResult<Vec<String>> {
+        let links = sys_user_role::Entity::find()
+            .filter(sys_user_role::Column::UserId.eq(user_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        if links.is_empty() {
+            return Ok(Vec::new());
+        }
+        let role_ids: Vec<String> = links.into_iter().map(|l| l.role_id).collect();
+        let roles = sys_role::Entity::find()
+            .filter(sys_role::Column::Id.is_in(role_ids))
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .all(&self.db)
+            .await?;
+        Ok(roles.into_iter().map(|r| r.code).collect())
+    }
+
+    /// 创建用户。用户名重复返回 409。密码用 argon2 哈希。
+    pub async fn create_user(&self, input: &NewUser, operator: &str) -> AppResult<sys_user::Model> {
+        let username = &input.username;
+        let existing = sys_user::Entity::find()
+            .filter(sys_user::Column::Username.eq(username.to_owned()))
+            .filter(sys_user::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?;
+        if existing.is_some() {
+            return Err(AppError::conflict("用户名已存在"));
+        }
+        let hash = make_password(input.password.clone()).map_err(AppError::internal)?;
+        let now = chrono::Local::now().naive_local();
+        let model = sys_user::ActiveModel {
+            id: Set(scru128::new_string()),
+            group_id: Set(input.group_id.clone()),
+            username: Set(username.clone()),
+            nickname: Set(input.nickname.clone()),
+            email: Set(input.email.clone()),
+            phone: Set(input.phone.clone()),
+            password_hash: Set(hash),
+            status: Set(input.status),
+            last_login_at: Set(None),
+            failed_attempts: Set(0),
+            locked_until: Set(None),
+            last_failed_at: Set(None),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(model)
+    }
+
+    /// 更新用户资料（不含密码和角色）。用户名不允许改。
+    pub async fn update_user(
+        &self,
+        user_id: &str,
+        patch: &UserPatch,
+        operator: &str,
+    ) -> AppResult<sys_user::Model> {
+        let user = sys_user::Entity::find_by_id(user_id.to_owned())
+            .filter(sys_user::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("用户"))?;
+        let mut active: sys_user::ActiveModel = user.into();
+        if let Some(v) = &patch.nickname {
+            active.nickname = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.email {
+            active.email = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.phone {
+            active.phone = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.group_id {
+            active.group_id = Set(Some(v.clone()));
+        }
+        if let Some(v) = patch.status {
+            active.status = Set(v);
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        let updated = active.update(&self.db).await?;
+        self.invalidate_user(user_id).await;
+        Ok(updated)
+    }
+
+    /// 软删除用户，并撤销其全部令牌。
+    pub async fn delete_user(&self, user_id: &str, operator: &str) -> AppResult<()> {
+        let user = sys_user::Entity::find_by_id(user_id.to_owned())
+            .filter(sys_user::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("用户"))?;
+        let mut active: sys_user::ActiveModel = user.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        self.tokens.revoke_all_for_user(user_id).await?;
+        self.invalidate_user(user_id).await;
+        Ok(())
+    }
+
+    /// 给用户分配角色（全量替换）。授权变更，递增 rbac_version。
+    pub async fn assign_roles_to_user(
+        &self,
+        user_id: &str,
+        role_codes: &[String],
+    ) -> AppResult<()> {
+        let user = sys_user::Entity::find_by_id(user_id.to_owned())
+            .filter(sys_user::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("用户"))?;
+        let _ = user;
+        // 校验角色编码都存在。
+        let mut role_ids = Vec::new();
+        if !role_codes.is_empty() {
+            let roles = sys_role::Entity::find()
+                .filter(sys_role::Column::Code.is_in(role_codes.iter().cloned()))
+                .filter(sys_role::Column::DeletedAt.is_null())
+                .all(&self.db)
+                .await?;
+            if roles.len() != role_codes.len() {
+                return Err(AppError::bad_request("存在不存在的角色编码"));
+            }
+            role_ids = roles.into_iter().map(|r| r.id).collect();
+        }
+        // 全量替换：先删旧关联，再插新关联。
+        let old = sys_user_role::Entity::find()
+            .filter(sys_user_role::Column::UserId.eq(user_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        for link in old {
+            link.delete(&self.db).await?;
+        }
+        for role_id in role_ids {
+            sys_user_role::ActiveModel {
+                user_id: Set(user_id.to_owned()),
+                role_id: Set(role_id),
+            }
+            .insert(&self.db)
+            .await?;
+        }
+        self.invalidate_user(user_id).await;
+        self.bump_rbac_version().await?;
+        Ok(())
+    }
+
+    /// 重置用户密码，并撤销其全部令牌（强制重新登录）。
+    pub async fn reset_password(&self, user_id: &str, new_password: &str) -> AppResult<()> {
+        let user = sys_user::Entity::find_by_id(user_id.to_owned())
+            .filter(sys_user::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("用户"))?;
+        let hash = make_password(new_password.to_owned()).map_err(AppError::internal)?;
+        let mut active: sys_user::ActiveModel = user.into();
+        active.password_hash = Set(hash);
+        active.failed_attempts = Set(0);
+        active.locked_until = Set(None);
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        active.update(&self.db).await?;
+        self.tokens.revoke_all_for_user(user_id).await?;
+        Ok(())
+    }
+
+    /// 强制下线：撤销用户全部令牌。
+    pub async fn force_logout(&self, user_id: &str) -> AppResult<()> {
+        let exists = sys_user::Entity::find_by_id(user_id.to_owned())
+            .filter(sys_user::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?;
+        if exists.is_none() {
+            return Err(AppError::not_found("用户"));
+        }
+        self.tokens.revoke_all_for_user(user_id).await?;
+        Ok(())
+    }
+
+    /// 角色列表（全部，未删除，按 sort 升序）。
+    pub async fn list_roles(&self) -> AppResult<Vec<sys_role::Model>> {
+        use sea_orm::QueryOrder;
+        let roles = sys_role::Entity::find()
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .order_by_asc(sys_role::Column::Sort)
+            .all(&self.db)
+            .await?;
+        Ok(roles)
+    }
+
+    /// 创建角色。编码重复返回 409。
+    pub async fn create_role(&self, input: &NewRole, operator: &str) -> AppResult<sys_role::Model> {
+        let existing = sys_role::Entity::find()
+            .filter(sys_role::Column::Code.eq(input.code.clone()))
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?;
+        if existing.is_some() {
+            return Err(AppError::conflict("角色编码已存在"));
+        }
+        let now = chrono::Local::now().naive_local();
+        let model = sys_role::ActiveModel {
+            id: Set(scru128::new_string()),
+            name: Set(input.name.clone()),
+            code: Set(input.code.clone()),
+            sort: Set(input.sort),
+            status: Set(input.status),
+            data_scope: Set(input.data_scope),
+            remark: Set(input.remark.clone()),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(model)
+    }
+
+    /// 更新角色。编码不允许改。
+    pub async fn update_role(
+        &self,
+        role_id: &str,
+        patch: &RolePatch,
+        operator: &str,
+    ) -> AppResult<sys_role::Model> {
+        let role = sys_role::Entity::find_by_id(role_id.to_owned())
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色"))?;
+        let mut active: sys_role::ActiveModel = role.into();
+        if let Some(v) = &patch.name {
+            active.name = Set(v.clone());
+        }
+        if let Some(v) = patch.sort {
+            active.sort = Set(v);
+        }
+        if let Some(v) = patch.status {
+            active.status = Set(v);
+        }
+        if let Some(v) = patch.data_scope {
+            active.data_scope = Set(v);
+        }
+        if let Some(v) = &patch.remark {
+            active.remark = Set(Some(v.clone()));
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        let updated = active.update(&self.db).await?;
+        self.bump_rbac_version().await?;
+        Ok(updated)
+    }
+
+    /// 软删除角色，并清理其用户关联。
+    pub async fn delete_role(&self, role_id: &str, operator: &str) -> AppResult<()> {
+        let role = sys_role::Entity::find_by_id(role_id.to_owned())
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色"))?;
+        let mut active: sys_role::ActiveModel = role.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        let links = sys_user_role::Entity::find()
+            .filter(sys_user_role::Column::RoleId.eq(role_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        for link in links {
+            link.delete(&self.db).await?;
+        }
+        self.bump_rbac_version().await?;
+        Ok(())
+    }
+
+    /// 给角色分配菜单（全量替换，含权限码来源）。递增 rbac_version。
+    pub async fn assign_menus_to_role(&self, role_id: &str, menu_ids: &[String]) -> AppResult<()> {
+        let role = sys_role::Entity::find_by_id(role_id.to_owned())
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色"))?;
+        let _ = role;
+        let old = sys_role_menu::Entity::find()
+            .filter(sys_role_menu::Column::RoleId.eq(role_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        for link in old {
+            link.delete(&self.db).await?;
+        }
+        for menu_id in menu_ids {
+            sys_role_menu::ActiveModel {
+                role_id: Set(role_id.to_owned()),
+                menu_id: Set(menu_id.clone()),
+            }
+            .insert(&self.db)
+            .await?;
+        }
+        self.bump_rbac_version().await?;
+        Ok(())
+    }
+
+    /// 给角色分配自定义数据范围组（全量替换）。递增 rbac_version。
+    pub async fn assign_groups_to_role(
+        &self,
+        role_id: &str,
+        group_ids: &[String],
+    ) -> AppResult<()> {
+        let role = sys_role::Entity::find_by_id(role_id.to_owned())
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色"))?;
+        let _ = role;
+        let old = sys_role_group::Entity::find()
+            .filter(sys_role_group::Column::RoleId.eq(role_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        for link in old {
+            link.delete(&self.db).await?;
+        }
+        for group_id in group_ids {
+            sys_role_group::ActiveModel {
+                role_id: Set(role_id.to_owned()),
+                group_id: Set(group_id.clone()),
+            }
+            .insert(&self.db)
+            .await?;
+        }
+        self.bump_rbac_version().await?;
+        Ok(())
+    }
+
+    /// 菜单列表（全部，未删除，按 sort 升序；前端自行组树）。
+    pub async fn list_menus(&self) -> AppResult<Vec<sys_menu::Model>> {
+        use sea_orm::QueryOrder;
+        let menus = sys_menu::Entity::find()
+            .filter(sys_menu::Column::DeletedAt.is_null())
+            .order_by_asc(sys_menu::Column::Sort)
+            .all(&self.db)
+            .await?;
+        Ok(menus)
+    }
+
+    /// 创建菜单。
+    pub async fn create_menu(&self, input: &NewMenu, operator: &str) -> AppResult<sys_menu::Model> {
+        let now = chrono::Local::now().naive_local();
+        let model = sys_menu::ActiveModel {
+            id: Set(scru128::new_string()),
+            parent_id: Set(input.parent_id.clone()),
+            name: Set(input.name.clone()),
+            menu_type: Set(input.menu_type.clone()),
+            path: Set(input.path.clone()),
+            component: Set(input.component.clone()),
+            permission: Set(input.permission.clone()),
+            icon: Set(input.icon.clone()),
+            sort: Set(input.sort),
+            visible: Set(input.visible),
+            status: Set(input.status),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        self.bump_rbac_version().await?;
+        Ok(model)
+    }
+
+    /// 更新菜单。
+    pub async fn update_menu(
+        &self,
+        menu_id: &str,
+        patch: &MenuPatch,
+        operator: &str,
+    ) -> AppResult<sys_menu::Model> {
+        let menu = sys_menu::Entity::find_by_id(menu_id.to_owned())
+            .filter(sys_menu::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("菜单"))?;
+        let mut active: sys_menu::ActiveModel = menu.into();
+        if let Some(v) = &patch.parent_id {
+            active.parent_id = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.name {
+            active.name = Set(v.clone());
+        }
+        if let Some(v) = &patch.menu_type {
+            active.menu_type = Set(v.clone());
+        }
+        if let Some(v) = &patch.path {
+            active.path = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.component {
+            active.component = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.permission {
+            active.permission = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.icon {
+            active.icon = Set(Some(v.clone()));
+        }
+        if let Some(v) = patch.sort {
+            active.sort = Set(v);
+        }
+        if let Some(v) = patch.visible {
+            active.visible = Set(v);
+        }
+        if let Some(v) = patch.status {
+            active.status = Set(v);
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        let updated = active.update(&self.db).await?;
+        self.bump_rbac_version().await?;
+        Ok(updated)
+    }
+
+    /// 软删除菜单。
+    pub async fn delete_menu(&self, menu_id: &str, operator: &str) -> AppResult<()> {
+        let menu = sys_menu::Entity::find_by_id(menu_id.to_owned())
+            .filter(sys_menu::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("菜单"))?;
+        let mut active: sys_menu::ActiveModel = menu.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        self.bump_rbac_version().await?;
+        Ok(())
+    }
+
+    /// 组列表（全部，未删除，按 sort 升序；前端自行组树）。
+    pub async fn list_groups(&self) -> AppResult<Vec<sys_group::Model>> {
+        use sea_orm::QueryOrder;
+        let groups = sys_group::Entity::find()
+            .filter(sys_group::Column::DeletedAt.is_null())
+            .order_by_asc(sys_group::Column::Sort)
+            .all(&self.db)
+            .await?;
+        Ok(groups)
+    }
+
+    /// 创建组。
+    pub async fn create_group(
+        &self,
+        input: &NewGroup,
+        operator: &str,
+    ) -> AppResult<sys_group::Model> {
+        let now = chrono::Local::now().naive_local();
+        let model = sys_group::ActiveModel {
+            id: Set(scru128::new_string()),
+            parent_id: Set(input.parent_id.clone()),
+            name: Set(input.name.clone()),
+            sort: Set(input.sort),
+            status: Set(input.status),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(model)
+    }
+
+    /// 更新组。
+    pub async fn update_group(
+        &self,
+        group_id: &str,
+        patch: &GroupPatch,
+        operator: &str,
+    ) -> AppResult<sys_group::Model> {
+        let group = sys_group::Entity::find_by_id(group_id.to_owned())
+            .filter(sys_group::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("组"))?;
+        let mut active: sys_group::ActiveModel = group.into();
+        if let Some(v) = &patch.parent_id {
+            active.parent_id = Set(Some(v.clone()));
+        }
+        if let Some(v) = &patch.name {
+            active.name = Set(v.clone());
+        }
+        if let Some(v) = patch.sort {
+            active.sort = Set(v);
+        }
+        if let Some(v) = patch.status {
+            active.status = Set(v);
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        Ok(active.update(&self.db).await?)
+    }
+
+    /// 软删除组。
+    pub async fn delete_group(&self, group_id: &str, operator: &str) -> AppResult<()> {
+        let group = sys_group::Entity::find_by_id(group_id.to_owned())
+            .filter(sys_group::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("组"))?;
+        let mut active: sys_group::ActiveModel = group.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        Ok(())
     }
 }
 

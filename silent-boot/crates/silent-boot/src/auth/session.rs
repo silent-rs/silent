@@ -122,11 +122,11 @@ mod tests {
                 user_id: "u1".to_owned(),
                 username: "alice".to_owned(),
                 nickname: None,
-                dept_id: None,
+                group_id: None,
                 roles: Default::default(),
                 perms: Default::default(),
                 data_scope: 5,
-                dept_ids: Default::default(),
+                group_ids: Default::default(),
                 access_token: None,
             });
         let SessionUser(user) = SessionUser::from_request(&mut req).await.expect("user");
