@@ -18,7 +18,7 @@ license = "Apache-2.0"
 readme = "./readme.md"
 repository = "https://github.com/silent-rs/silent"
 rust-version = "1.95"
-version = "2.16.2"
+version = "2.16.3"
 
 [profile.release]
 opt-level = 3
