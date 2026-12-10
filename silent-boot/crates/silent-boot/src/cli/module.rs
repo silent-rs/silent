@@ -132,10 +132,14 @@ pub async fn generate_module(
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(
-            &path,
-            rustfmt(&content).map_err(|e| ModuleError::Codegen(e.to_string()))?,
-        )?;
+        // Rust 文件过 rustfmt；SQL 和 Vue 文件原样写出。
+        let is_rust = relative.extension().is_some_and(|ext| ext == "rs");
+        let written = if is_rust {
+            rustfmt(&content).map_err(|e| ModuleError::Codegen(e.to_string()))?
+        } else {
+            content
+        };
+        fs::write(&path, written)?;
     }
     for path in registrations {
         if !generated.files.contains(&path) {
@@ -424,8 +428,225 @@ impl Model {
                 PathBuf::from(format!("src/api/{}.rs", self.module)),
                 self.api(),
             ),
+            (
+                PathBuf::from(format!("menu-{}.sql", self.module)),
+                self.menu_sql(),
+            ),
+            (
+                PathBuf::from(format!("web/src/views/{}View.vue", self.name)),
+                self.frontend_page(),
+            ),
         ];
         Ok(files.into_iter().collect())
+    }
+
+    /// 菜单 SQL：目录 + 菜单 + 按钮行，权限码与生成的 handler 对齐。
+    /// 执行后菜单出现在菜单管理页，再在角色管理里分配给角色。
+    fn menu_sql(&self) -> String {
+        let module = &self.module;
+        let name = &self.name;
+        let path = if module.ends_with('s') {
+            module.clone()
+        } else {
+            format!("{module}s")
+        };
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "-- {name} 菜单（由 generate module 生成）。执行后在角色管理里分配给角色。"
+        );
+        let _ = writeln!(
+            out,
+            "INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)"
+        );
+        let _ = writeln!(
+            out,
+            "VALUES ('menu-{module}', NULL, '{name}', 'M', NULL, NULL, 10, 1, 1, datetime('now'), datetime('now'));"
+        );
+        let _ = writeln!(
+            out,
+            "INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)"
+        );
+        let _ = writeln!(
+            out,
+            "VALUES ('menu-{module}-main', 'menu-{module}', '{name}管理', 'C', '/{module}', '{module}:list', 1, 1, 1, datetime('now'), datetime('now'));"
+        );
+        for (action, label) in [
+            ("create", "新建"),
+            ("update", "编辑"),
+            ("delete", "删除"),
+        ] {
+            let _ = writeln!(
+                out,
+                "INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)"
+            );
+            let _ = writeln!(
+                out,
+                "VALUES ('menu-{module}-{action}', 'menu-{module}-main', '{label}', 'F', NULL, '{module}:{action}', 1, 1, 1, datetime('now'), datetime('now'));"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "-- 路由路径是 /api/{path}，前端页面路径是 /{module}（按需改名）。"
+        );
+        out
+    }
+
+    /// 前端列表页：表格 + 搜索 + 新建/编辑弹窗 + 删除，调用生成的后端接口。
+    fn frontend_page(&self) -> String {
+        let module = &self.module;
+        let name = &self.name;
+        let path = if module.ends_with('s') {
+            module.clone()
+        } else {
+            format!("{module}s")
+        };
+        let mut out = String::new();
+        let _ = writeln!(out, "<script setup lang=\"ts\">");
+        let _ = writeln!(out, "import {{ ref }} from 'vue'");
+        let _ = writeln!(
+            out,
+            "import {{ useMutation, useQuery, useQueryClient }} from '@tanstack/vue-query'"
+        );
+        let _ = writeln!(out, "import {{ api }} from '@/api/request'");
+        let _ = writeln!(out, "import {{ ApiError }} from '@/api/request'");
+        let _ = writeln!(out, "import {{ useAuthStore }} from '@/stores/auth'");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "// {name} 管理页。由 generate module 生成，之后归应用所有。");
+        let _ = writeln!(out, "const auth = useAuthStore()");
+        let _ = writeln!(out, "const queryClient = useQueryClient()");
+        let _ = writeln!(out, "const error = ref('')");
+        let _ = writeln!(out, "const keyword = ref('')");
+        let _ = writeln!(out, "const page = ref(1)");
+        let _ = writeln!(out, "const pageSize = ref(20)");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "interface {name}Item {{");
+        for col in self.inputs() {
+            let f = field_name(&col.name);
+            let ty = if col.nullable {
+                format!("{} | null", col.rust)
+            } else {
+                col.rust.to_owned()
+            };
+            let _ = writeln!(out, "  {f}: {ty}");
+        }
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "const listQuery = useQuery({{");
+        let _ = writeln!(out, "  queryKey: ['{module}s', keyword, page, pageSize],");
+        let _ = writeln!(out, "  queryFn: () => {{");
+        let _ = writeln!(out, "    const qs = new URLSearchParams({{ page: String(page.value), pageSize: String(pageSize.value) }})");
+        let _ = writeln!(out, "    if (keyword.value) qs.set('keyword', keyword.value)");
+        let _ = writeln!(out, "    return api.get<{{ page: number; pageSize: number; total: number; items: {name}Item[] }}>(`/api/{path}?${{qs}}`)");
+        let _ = writeln!(out, "  }},");
+        let _ = writeln!(out, "}})");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "const showCreate = ref(false)");
+        let _ = writeln!(out, "const form = ref<Record<string, unknown>>({{}})");
+        let _ = writeln!(out, "const editingId = ref<string | null>(null)");
+        let _ = writeln!(out, "const editForm = ref<Record<string, unknown>>({{}})");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "function showErr(e: unknown) {{");
+        let _ = writeln!(out, "  error.value = e instanceof ApiError ? `${{e.message}}（traceId: ${{e.traceId}}）` : String(e)");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out, "function invalidate() {{ queryClient.invalidateQueries({{ queryKey: ['{module}s'] }}) }}");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "const createMut = useMutation({{");
+        let _ = writeln!(out, "  mutationFn: () => api.post<{name}Item>('/api/{path}', form.value),");
+        let _ = writeln!(out, "  onSuccess: () => {{ showCreate.value = false; form.value = {{}}; invalidate() }},");
+        let _ = writeln!(out, "  onError: showErr,");
+        let _ = writeln!(out, "}})");
+        let _ = writeln!(out, "const updateMut = useMutation({{");
+        let _ = writeln!(out, "  mutationFn: () => api.put<{name}Item>(`/api/{path}/${{editingId.value}}`, editForm.value),");
+        let _ = writeln!(out, "  onSuccess: () => {{ editingId.value = null; invalidate() }},");
+        let _ = writeln!(out, "  onError: showErr,");
+        let _ = writeln!(out, "}})");
+        let _ = writeln!(out, "const deleteMut = useMutation({{");
+        let _ = writeln!(out, "  mutationFn: (id: string) => api.delete<null>(`/api/{path}/${{id}}`),");
+        let _ = writeln!(out, "  onSuccess: invalidate,");
+        let _ = writeln!(out, "  onError: showErr,");
+        let _ = writeln!(out, "}})");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "function openEdit(row: {name}Item) {{");
+        let _ = writeln!(out, "  editingId.value = String((row as Record<string, unknown>).{pk})", pk = field_name(&self.primary.name));
+        let _ = writeln!(out, "  editForm.value = {{ ...row }}");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out, "</script>");
+        let _ = writeln!(out, "");
+        let _ = writeln!(out, "<template>");
+        let _ = writeln!(out, "  <div class=\"space-y-4\">");
+        let _ = writeln!(out, "    <div class=\"flex items-center justify-between\">");
+        let _ = writeln!(out, "      <h1 class=\"text-2xl font-semibold\">{name}管理</h1>");
+        let _ = writeln!(out, "      <button v-if=\"auth.hasPerm('{module}:create')\" class=\"h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90\" @click=\"showCreate = true\">新建</button>");
+        let _ = writeln!(out, "    </div>");
+        let _ = writeln!(out, "    <p v-if=\"error\" class=\"text-sm text-destructive\">{{{{ error }}}}</p>");
+        let _ = writeln!(out, "    <div class=\"flex gap-2\">");
+        let _ = writeln!(out, "      <input v-model=\"keyword\" class=\"h-9 w-64 rounded-md border bg-background px-3 text-sm\" placeholder=\"搜索\" @keyup.enter=\"page = 1\" />");
+        let _ = writeln!(out, "      <button class=\"h-9 rounded-md border px-4 text-sm hover:bg-accent\" @click=\"page = 1\">搜索</button>");
+        let _ = writeln!(out, "    </div>");
+        let _ = writeln!(out, "    <div class=\"overflow-hidden rounded-lg border bg-card\">");
+        let _ = writeln!(out, "      <table class=\"w-full text-sm\">");
+        let _ = writeln!(out, "        <thead class=\"border-b bg-muted/50 text-left text-muted-foreground\"><tr>");
+        for col in self.inputs() {
+            let _ = writeln!(out, "          <th class=\"px-4 py-2 font-medium\">{}</th>", field_name(&col.name));
+        }
+        let _ = writeln!(out, "          <th class=\"px-4 py-2 text-right font-medium\">操作</th>");
+        let _ = writeln!(out, "        </tr></thead>");
+        let _ = writeln!(out, "        <tbody>");
+        let _ = writeln!(out, "          <tr v-for=\"row in listQuery.data.value?.items ?? []\" :key=\"String((row as Record<string, unknown>).{pk})\" class=\"border-b last:border-0\">", pk = field_name(&self.primary.name));
+        for col in self.inputs() {
+            let f = field_name(&col.name);
+            let _ = writeln!(out, "            <td class=\"px-4 py-2\">{{{{ row.{f} ?? '-' }}}}</td>");
+        }
+        let _ = writeln!(out, "            <td class=\"space-x-2 px-4 py-2 text-right\">");
+        let _ = writeln!(out, "              <button v-if=\"auth.hasPerm('{module}:update')\" class=\"text-primary hover:underline\" @click=\"openEdit(row)\">编辑</button>");
+        let _ = writeln!(out, "              <button v-if=\"auth.hasPerm('{module}:delete')\" class=\"text-destructive hover:underline\" @click=\"deleteMut.mutate(String((row as Record<string, unknown>).{pk}))\">删除</button>", pk = field_name(&self.primary.name));
+        let _ = writeln!(out, "            </td>");
+        let _ = writeln!(out, "          </tr>");
+        let _ = writeln!(out, "          <tr v-if=\"(listQuery.data.value?.items.length ?? 0) === 0\"><td colspan=\"{}\" class=\"px-4 py-8 text-center text-muted-foreground\">暂无数据</td></tr>", self.inputs().count() + 1);
+        let _ = writeln!(out, "        </tbody>");
+        let _ = writeln!(out, "      </table>");
+        let _ = writeln!(out, "    </div>");
+        let _ = writeln!(out, "    <div class=\"flex items-center justify-between text-sm text-muted-foreground\">");
+        let _ = writeln!(out, "      <span>共 {{{{ listQuery.data.value?.total ?? 0 }}}} 条</span>");
+        let _ = writeln!(out, "      <div class=\"flex gap-2\">");
+        let _ = writeln!(out, "        <button class=\"rounded-md border px-3 py-1 hover:bg-accent disabled:opacity-40\" :disabled=\"page <= 1\" @click=\"page--\">上一页</button>");
+        let _ = writeln!(out, "        <span class=\"px-2 py-1\">第 {{{{ page }}}} 页</span>");
+        let _ = writeln!(out, "        <button class=\"rounded-md border px-3 py-1 hover:bg-accent disabled:opacity-40\" :disabled=\"(listQuery.data.value?.items.length ?? 0) < pageSize\" @click=\"page++\">下一页</button>");
+        let _ = writeln!(out, "      </div>");
+        let _ = writeln!(out, "    </div>");
+        // 新建弹窗
+        let _ = writeln!(out, "    <div v-if=\"showCreate\" class=\"fixed inset-0 z-50 flex items-center justify-center bg-black/50\" @click.self=\"showCreate = false\">");
+        let _ = writeln!(out, "      <form class=\"w-full max-w-md space-y-3 rounded-lg bg-card p-6\" @submit.prevent=\"createMut.mutate()\">");
+        let _ = writeln!(out, "        <h2 class=\"text-lg font-semibold\">新建{name}</h2>");
+        for col in self.inputs() {
+            let f = field_name(&col.name);
+            let req = if col.optional() { "" } else { " required" };
+            let _ = writeln!(out, "        <input v-model=\"form.{f}\"{} placeholder=\"{f}\" class=\"h-9 w-full rounded-md border bg-background px-3 text-sm\" />", req);
+        }
+        let _ = writeln!(out, "        <div class=\"flex justify-end gap-2 pt-2\">");
+        let _ = writeln!(out, "          <button type=\"button\" class=\"h-9 rounded-md border px-4 text-sm hover:bg-accent\" @click=\"showCreate = false\">取消</button>");
+        let _ = writeln!(out, "          <button type=\"submit\" class=\"h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90\">创建</button>");
+        let _ = writeln!(out, "        </div>");
+        let _ = writeln!(out, "      </form>");
+        let _ = writeln!(out, "    </div>");
+        // 编辑弹窗
+        let _ = writeln!(out, "    <div v-if=\"editingId\" class=\"fixed inset-0 z-50 flex items-center justify-center bg-black/50\" @click.self=\"editingId = null\">");
+        let _ = writeln!(out, "      <form class=\"w-full max-w-md space-y-3 rounded-lg bg-card p-6\" @submit.prevent=\"updateMut.mutate()\">");
+        let _ = writeln!(out, "        <h2 class=\"text-lg font-semibold\">编辑{name}</h2>");
+        for col in self.inputs() {
+            let f = field_name(&col.name);
+            let _ = writeln!(out, "        <input v-model=\"editForm.{f}\" placeholder=\"{f}\" class=\"h-9 w-full rounded-md border bg-background px-3 text-sm\" />");
+        }
+        let _ = writeln!(out, "        <div class=\"flex justify-end gap-2 pt-2\">");
+        let _ = writeln!(out, "          <button type=\"button\" class=\"h-9 rounded-md border px-4 text-sm hover:bg-accent\" @click=\"editingId = null\">取消</button>");
+        let _ = writeln!(out, "          <button type=\"submit\" class=\"h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90\">保存</button>");
+        let _ = writeln!(out, "        </div>");
+        let _ = writeln!(out, "      </form>");
+        let _ = writeln!(out, "    </div>");
+        let _ = writeln!(out, "  </div>");
+        let _ = writeln!(out, "</template>");
+        out
     }
 
     fn dto(&self) -> String {

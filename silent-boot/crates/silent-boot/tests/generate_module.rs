@@ -115,12 +115,14 @@ async fn v36_generate_module_rebuilds_the_sample_module_from_its_table() {
     assert_eq!(
         names,
         vec![
+            "menu-article.sql",
             "src/api/article.rs",
             "src/api/mod.rs",
             "src/dto/article.rs",
             "src/dto/mod.rs",
             "src/services/article.rs",
             "src/services/mod.rs",
+            "web/src/views/ArticleView.vue",
         ],
     );
     assert!(generated.skipped.is_empty());
@@ -135,6 +137,15 @@ async fn v36_generate_module_rebuilds_the_sample_module_from_its_table() {
         "{dto}"
     );
     assert!(dto.contains("pub status: Option<i8>"), "{dto}");
+    let menu_sql =
+        fs::read_to_string(sandbox.0.join("menu-article.sql")).expect("menu sql");
+    assert!(menu_sql.contains("INSERT INTO sys_menu"), "{menu_sql}");
+    assert!(menu_sql.contains("'article:list'"), "{menu_sql}");
+    assert!(menu_sql.contains("'article:create'"), "{menu_sql}");
+    let page = fs::read_to_string(sandbox.0.join("web/src/views/ArticleView.vue"))
+        .expect("frontend page");
+    assert!(page.contains("auth.hasPerm('article:create')"), "{page}");
+    assert!(page.contains("/api/articles"), "{page}");
     let service = fs::read_to_string(sandbox.0.join("src/services/article.rs")).expect("service");
     assert!(service.contains("Column::DeletedAt.is_null()"), "{service}");
     assert!(service.contains("Set(now)"), "{service}");
@@ -144,7 +155,7 @@ async fn v36_generate_module_rebuilds_the_sample_module_from_its_table() {
         .await
         .expect("generate again");
     assert_eq!(again.files.len(), 0, "{again:?}");
-    assert_eq!(again.skipped.len(), 3, "{again:?}");
+    assert_eq!(again.skipped.len(), 5, "{again:?}");
 
     // 这份拷贝要能编译、lint 干净，示例自带的接口测试照常通过。
     let clippy = sandbox.cargo(&["clippy", "--all-targets", "--", "-D", "warnings"]);
