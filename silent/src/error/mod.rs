@@ -28,6 +28,10 @@ pub enum SilentError {
     /// 上传文件读取 错误
     #[error("upload file read error `{0}`")]
     FileEmpty(#[from] multer::Error),
+    #[cfg(feature = "session")]
+    /// Session 错误（saysion 0.5 起返回结构化 `SessionError`，不再是 anyhow）
+    #[error("session error: {0}")]
+    SessionError(#[from] saysion::SessionError),
     /// Body为空 错误
     #[error("body is empty")]
     BodyEmpty,
