@@ -340,9 +340,12 @@ impl AuthConfig {
         if self.jwt.enabled && !self.jwt.secret.is_empty() {
             return self.jwt.secret.clone();
         }
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).expect("getrandom failed");
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        // 用 scru128 的随机源（无条件依赖），避免 config 模块依赖 auth feature 的 getrandom。
+        let mut out = String::with_capacity(64);
+        for _ in 0..3 {
+            out.push_str(&scru128::new_string());
+        }
+        out
     }
     /// 校验认证段的取值。`validate` 里调用。
     fn validate(&self) -> Result<(), ConfigError> {
