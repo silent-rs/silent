@@ -74,7 +74,7 @@ impl DependencySource {
     /// `silent-boot = …` 等号右边的写法。
     fn silent_boot_spec(&self, database: Database, target: &Path) -> String {
         let features = format!(
-            "[\"cli\", \"openapi\", \"compression\", \"{}\"]",
+            "[\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"jwt\", \"{}\"]",
             database.framework_feature()
         );
         match self {
@@ -276,12 +276,26 @@ mod tests {
                     .clone()
             };
             for file in &files {
-                assert!(
-                    !file.content.contains("{{ "),
-                    "{} still has a placeholder:\n{}",
-                    file.path.display(),
-                    file.content
-                );
+                // 只检查脚手架占位符（{{ key }} 形式）；Vue 模板的 {{ }} 插值是合法内容，不在此列。
+                for placeholder in [
+                    "{{ name }}",
+                    "{{ crate }}",
+                    "{{ title }}",
+                    "{{ database_url }}",
+                    "{{ silent_boot }}",
+                    "{{ silent_dev }}",
+                    "{{ sea_orm }}",
+                    "{{ sea_orm_db }}",
+                    "{{ validator }}",
+                    "{{ utoipa }}",
+                ] {
+                    assert!(
+                        !file.content.contains(placeholder),
+                        "{} still has placeholder {placeholder}:\n{}",
+                        file.path.display(),
+                        file.content
+                    );
+                }
                 assert!(!file.content.contains('\r'), "{}", file.path.display());
             }
             let manifest = read("Cargo.toml");
@@ -300,7 +314,11 @@ mod tests {
             assert_eq!(files.len(), crate::templates::app().len());
         }
         // 模板里不留具体的取值：把生成结果拷回模板时，漏掉换回占位符的会在这里暴露。
+        // web/dist 是构建产物，里面必然有应用名，跳过检查。
         for template in crate::templates::app() {
+            if template.path.starts_with("web/dist/") {
+                continue;
+            }
             assert!(
                 !template.body.contains("demo"),
                 "{} mentions a concrete app name",
@@ -322,7 +340,7 @@ mod tests {
         // 目录还不存在时算不出规范路径，退回到按字面算相对路径。
         assert_eq!(
             deps.silent_boot_spec(Database::Mysql, &target),
-            "{ path = \"../../crates/silent-boot\", default-features = false, features = [\"cli\", \"openapi\", \"compression\", \"mysql\"] }"
+            "{ path = \"../../crates/silent-boot\", default-features = false, features = [\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"jwt\", \"mysql\"] }"
         );
         assert_eq!(
             deps.silent_spec(&target),

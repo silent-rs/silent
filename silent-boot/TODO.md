@@ -51,18 +51,22 @@
 - [ ] 所有子命令的 `--json` 输出（现在只有 `migrate status`）
 - [ ] 命名连接的迁移目录和 `--db <name>`
 - [ ] Silent 的 `Logger` 中间件的 `peer` 只读 `x-real-ip`，没有就是 `-`；框架自己的访问日志里补上 TCP 对端和可信代理解析（配合 M2 的 `trusted_proxies`）
-- [ ] `AppConfig` 里加 `auth`、`rbac`、`config_center` 段（随 M2、M4）
+- [x] `AppConfig` 里加 `auth`、`rbac` 段（M2 已完成；`config_center` 随 M4）
 
-## M2 认证与 RBAC（未开始）
-
-完成标准见 `PLAN.md` §5。按依赖顺序：
-
-1. [ ] 系统表的框架迁移：`sys_user`、`sys_role`、`sys_menu`、`sys_dept`、`sys_dict`、`sys_config`、`sys_log`（设计 §7.1）
-2. [ ] 不透明令牌：签发、校验、刷新、登出、撤销，令牌哈希存储（D3）
-3. [ ] 登录接口：argon2 校验、失败次数锁定、限流；首次启动引导默认管理员（随机密码只打印一次）
-4. [ ] `CurrentUser` 提取器、认证中间件、`user.require("模块:资源:动作")` 的权限校验
-5. [ ] `trusted_proxies` 配置和真实 IP 解析
-6. [ ] 配置里的 `auth`、`rbac` 段
-7. [ ] 双节点下角色变更 5 秒内生效（版本号加短 TTL）
-8. [ ] 管理前端基座：Vue 3 + Vite + shadcn-vue，登录页、布局、动态菜单；Vite 开发服务器代理 `/api`（D5）
-9. [ ] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通
+## M2 认证与 RBAC（已完成，分支 `feature/m2-auth-rbac`，叠加在 M1 的草稿 PR 之上）
+完成标准见 `PLAN.md` §5。逐条对照：
+1. [x] 系统表的框架迁移：`sys_user`、`sys_role`、`sys_menu`、`sys_dept`、`sys_dict_type/data`、`sys_config`、`sys_operation_log`、`sys_login_log`、`sys_job/log`、`sys_user_token`、`sys_user_identity`、`rbac_version`（设计 §7.1、§7.5）
+2. [x] 不透明令牌：签发、校验（滑动续期）、刷新轮换、登出、撤销，SHA-256 哈希存储（D3）
+3. [x] 登录接口：argon2 校验、失败次数锁定、登录日志；首次启动引导默认管理员（随机密码只打印一次）
+4. [x] `CurrentUser` 提取器、认证中间件（默认拒绝 `/api/*`）、`user.require("模块:资源:动作")`
+5. [x] `trusted_proxies` 配置和真实 IP 解析（只采信可信代理的转发头）
+6. [x] 配置里的 `auth`、`rbac` 段（含 `[auth.oidc]`）
+7. [x] 双节点下角色变更 5 秒内生效（`rbac_version` 轮询 + 短 TTL 缓存）
+8. [x] 管理前端基座：Vue 3 + Vite + shadcn 风格（Tailwind CSS 变量）、登录页（密码 + OIDC 入口）、主布局、动态菜单（`sys_menu` 组树，空时回退内置菜单）、系统管理四页（用户/角色/菜单/组，含新建/编辑/删除/分配弹窗）；请求层带 Session Cookie、401 用 refresh 重试一次；Vite 开发服务器代理 `/api`（D5）。源码在 `examples/demo/web/`，构建产物 `web/dist/` 由 rust-embed 嵌入；脚手架模板同步在 `crates/silent-boot-cli/templates/app/web/`
+9. [x] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通、版本失效；OIDC mock IdP 全流程
+10. [x] OIDC client（`oidc` feature）：授权码 + PKCE、发现文档缓存、ID Token 验签、自动建用户
+11. [x] 系统数据管理：字典类型/数据、参数的 CRUD，操作日志与登录日志查询，在线用户列表与强制下线（权限码 `system:dict:*`、`system:config:*`、`system:log:list`、`system:online:*`）；前端新增字典、参数、日志、在线用户四页
+    - 注：参数管理页面/接口已暂时去除（业务性太强，需要时再恢复）；菜单管理已恢复（页面 + 写接口），分配弹窗优化为树形渲染 + 搜索 + 父子联动 + 打开回显已选
+12. [x] 通用数据管理（`data-admin` feature）：按库结构对业务表动态增删改查（`/api/data/*`，权限码 `system:data:*`），表结构由 sea-schema 发现、数据操作由 sea-query 动态语句执行；排除迁移跟踪表与全部系统表（用户/角色/组/日志等已有专用页）；有 `deleted_at` 列时软删除，审计列服务端写入；前端新增数据管理页（表列表 → 行列表 → 编辑弹窗）；表/列中文名来自数据库注释（迁移用 `commented_column`/`commented_table` helper：MySQL 写真实 COMMENT，SQLite/PostgreSQL 写 `-- 注释` 进建表 SQL 后解析读回），无注释回退字段名
+13. [x] JWT 访问令牌（`jwt` feature）：`[auth.jwt]` 配置（secret/issuer/audience），启用后 access token 签发为 JWT（HS256），refresh 仍用不透明令牌存库轮换；中间件先本地验签再查库确认未撤销（强制下线立即生效）；适合 App 等没有 Cookie 的客户端用 Bearer JWT 调用
+14. [x] 统一认证路径：Web Session 改签名 Cookie 存储（`SignedCookieStore`，HMAC 签名，密钥 `auth.session_secret`，未配时复用 JWT secret 或随机生成），中间件三条来源（Session user_id / JWT sub / 不透明令牌）汇聚到同一份权限快照，前两条不查令牌表；Session 与 JWT 都带 `rbac_version`，强制下线/重置密码递增版本后旧凭证立即失效

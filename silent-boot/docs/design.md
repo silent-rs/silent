@@ -508,16 +508,17 @@ SeaORM 2.0 自带 `rbac` feature（`load_rbac`、`restricted_for`、`RbacEngine:
 
 | 表 | 关键字段 | 说明 |
 |---|---|---|
-| `sys_user` | `dept_id`、`username`、`nickname`、`email`、`phone`、`password_hash`、`status`、`last_login_at` 与审计字段 | 密码用 argon2（Silent `security` 的 `make_password`、`verify_password`，已核对） |
-| `sys_role` | `name`、`code`、`sort`、`status`、`data_scope` | `data_scope`：1 全部、2 自定义、3 本部门、4 本部门及以下、5 仅本人 |
+| `sys_user` | `group_id`（主组）、`username`、`nickname`、`email`、`phone`、`password_hash`、`status`、`last_login_at` 与审计字段 | 密码用 argon2（Silent `security` 的 `make_password`、`verify_password`，已核对） |
+| `sys_role` | `name`、`code`、`sort`、`status`、`data_scope` | `data_scope`：1 全部、2 自定义组、3 本组、4 本组及以下、5 仅本人 |
 | `sys_menu` | `parent_id`、`name`、`menu_type`、`path`、`component`、`permission`、`icon`、`sort`、`visible`、`status` | `menu_type`：M 目录、C 菜单、F 按钮；`permission` 形如 `system:user:list` |
-| `sys_user_role`、`sys_role_menu`、`sys_role_dept` | 关联表 | `sys_role_dept` 对应"自定义数据范围" |
-| `sys_dept` | `parent_id`、`name`、`sort`、`status` | 部门树 |
+| `sys_user_role`、`sys_role_menu`、`sys_role_group`、`sys_user_group` | 关联表 | `sys_role_group` 对应"自定义数据范围"；`sys_user_group` 是用户多对多组归属 |
+| `sys_group` | `parent_id`、`name`、`sort`、`status` | 通用用户组树（部门/团队/项目组都是它） |
 | `sys_dict_type`、`sys_dict_data` | 字典 | 前端下拉与表格翻译 |
 | `sys_config` | `config_key`、`config_value`、`is_builtin` | 系统参数，纳入配置中心的统一 API（§8.4） |
 | `sys_operation_log`、`sys_login_log` | 操作与登录审计 | 含 `trace_id`、IP、UA、结果 |
 | `sys_job`、`sys_job_log` | `name`、`cron`、`handler`、`mutex`、`status` 与执行记录 | 定时任务定义与执行历史 |
 | `sys_user_token` | `token_hash`、`user_id`、`kind`、`expires_at`、`revoked_at`、`ip`、`ua` | 不透明令牌；启用 Redis feature 时改存 Redis |
+| `sys_user_identity` | `user_id`、`provider`（issuer）、`subject`、`email`、`nickname` 与审计字段 | 外部身份（OIDC 等）到本地用户的映射，唯一键 `(provider, subject)` |
 
 系统表全部由框架迁移创建和升级（§6.5），业务表不与系统表建外键。系统表的实体由框架 crate 提供，`generate entity` 默认跳过它们。
 
@@ -535,7 +536,7 @@ SeaORM 2.0 自带 `rbac` feature（`load_rbac`、`restricted_for`、`RbacEngine:
 - 声明位置在 handler（§4），判断 `CurrentUser.perms` 是否包含权限码；超级管理员角色拥有 `*:*:*`。
 - 默认拒绝：`/api/*` 下未列入白名单的路由必须经过 `Auth`；业务 handler 没有 `require` 声明会被 `silent-boot check` 报错。
 - 返回语义：未登录 401，已登录但无权限 403。
-- 数据范围：`CurrentUser.data_scope` 换算为部门集合，service 层对需要数据范围的查询追加 `dept_id IN (…)`。
+- 数据范围：`CurrentUser.data_scope` 换算为组集合，service 层对需要数据范围的查询追加 `group_id IN (…)`。
 
 ### 7.4 多节点缓存一致性
 

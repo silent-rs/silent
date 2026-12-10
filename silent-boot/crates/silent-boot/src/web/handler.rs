@@ -146,6 +146,11 @@ async fn normalize(mut res: Response, trace_id: &str) -> Response {
         res.set_body(silent::prelude::full(body));
         return res;
     }
+    // 3xx 重定向不是错误：原样返回，Location 头不能丢（OIDC 登录/回调靠它跳转）。
+    if status.is_redirection() {
+        res.set_body(silent::prelude::full(body));
+        return res;
+    }
 
     // 4xx、5xx：不是包络的响应体改成包络。
     let parsed = serde_json::from_slice::<serde_json::Value>(&body).ok();
