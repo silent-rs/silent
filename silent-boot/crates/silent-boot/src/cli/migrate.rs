@@ -79,6 +79,131 @@ pub fn generate(
     Ok(NewMigration { module, file })
 }
 
+/// 按表名生成一条建表迁移：`create_<table>`，含主键与审计列，业务列留 TODO 占位。
+///
+/// 表名必须是合法的 snake_case 标识符（小写字母、数字、下划线，且不以数字开头）。
+/// 生成的迁移带 `down`（删表），可回退。
+pub fn generate_table(
+    table: &str,
+    at: chrono::NaiveDateTime,
+    migration_crate: &Path,
+) -> Result<NewMigration, GenerateError> {
+    let table = table.trim();
+    let valid = !table.is_empty()
+        && table
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !table.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if !valid {
+        return Err(GenerateError::InvalidName(table.to_owned()));
+    }
+    let name = format!("create_{table}");
+    let module = format!("m{}_{}", at.format("%Y%m%d_%H%M%S"), name);
+
+    let src = migration_crate.join("src");
+    let file = src.join(format!("{module}.rs"));
+    if file.exists() {
+        return Err(GenerateError::AlreadyExists(file));
+    }
+    let lib = src.join("lib.rs");
+    let registered = registered(&fs::read_to_string(&lib)?, &module)?;
+
+    fs::create_dir_all(&src)?;
+    fs::write(&file, table_skeleton(table))?;
+    fs::write(&lib, registered)?;
+    Ok(NewMigration { module, file })
+}
+
+/// 建表迁移的内容：主键 + 审计列，业务列留 TODO 占位注释。
+fn table_skeleton(table: &str) -> String {
+    let enum_name = table
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let mut chars = s.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<String>();
+    format!(
+        "use silent_boot::db::migrate::*;\n\
+         \n\
+         silent_boot::migration! {{\n\
+         \x20   /// 创建 {table} 表\n\
+         \x20   ///\n\
+         \x20   /// TODO: 在下面补充业务列（用 commented_column 加注释）。\n\
+         \x20   pub struct Migration;\n\
+         \n\
+         \x20   async fn up(manager: &SchemaManager) -> Result<(), DbErr> {{\n\
+         \x20       manager\n\
+         \x20           .create_table(\n\
+         \x20               Table::create()\n\
+         \x20                   .table({enum_name}::Table)\n\
+         \x20                   .if_not_exists()\n\
+         \x20                   .col(\n\
+         \x20                       ColumnDef::new({enum_name}::Id)\n\
+         \x20                           .string()\n\
+         \x20                           .not_null()\n\
+         \x20                           .primary_key()\n\
+         \x20                           .comment(\"{table} 编号\"),\n\
+         \x20                   )\n\
+         \x20                   .col(\n\
+         \x20                       ColumnDef::new({enum_name}::CreatedBy)\n\
+         \x20                           .string()\n\
+         \x20                           .not_null()\n\
+         \x20                           .comment(\"创建人\"),\n\
+         \x20                   )\n\
+         \x20                   .col(\n\
+         \x20                       ColumnDef::new({enum_name}::UpdatedBy)\n\
+         \x20                           .string()\n\
+         \x20                           .not_null()\n\
+         \x20                           .comment(\"更新人\"),\n\
+         \x20                   )\n\
+         \x20                   .col(\n\
+         \x20                       ColumnDef::new({enum_name}::CreatedAt)\n\
+         \x20                           .date_time()\n\
+         \x20                           .not_null()\n\
+         \x20                           .comment(\"创建时间\"),\n\
+         \x20                   )\n\
+         \x20                   .col(\n\
+         \x20                       ColumnDef::new({enum_name}::UpdatedAt)\n\
+         \x20                           .date_time()\n\
+         \x20                           .not_null()\n\
+         \x20                           .comment(\"更新时间\"),\n\
+         \x20                   )\n\
+         \x20                   .col(\n\
+         \x20                       ColumnDef::new({enum_name}::DeletedAt)\n\
+         \x20                           .date_time()\n\
+         \x20                           .comment(\"删除时间\"),\n\
+         \x20                   )\n\
+         \x20           )\n\
+         \x20           .to_owned(),\n\
+         \x20       )\n\
+         \x20       .await\n\
+         \x20   }}\n\
+         \n\
+         \x20   async fn down(manager: &SchemaManager) -> Result<(), DbErr> {{\n\
+         \x20       manager\n\
+         \x20           .drop_table(Table::drop().table({enum_name}::Table).to_owned())\n\
+         \x20           .await\n\
+         \x20   }}\n\
+         }}\n\
+         \n\
+         #[derive(Iden)]\n\
+         enum {enum_name} {{\n\
+         \x20   Table,\n\
+         \x20   Id,\n\
+         \x20   CreatedBy,\n\
+         \x20   UpdatedBy,\n\
+         \x20   CreatedAt,\n\
+         \x20   UpdatedAt,\n\
+         \x20   DeletedAt,\n\
+         }}\n"
+    )
+}
+
 /// 新迁移文件的内容。`tests/common/skeleton/` 里有一份同样的文件，保证它能编译。
 fn skeleton(description: &str) -> String {
     format!(

@@ -100,10 +100,15 @@ pub enum Command {
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum Migrate {
     /// 生成一条迁移的文件并登记到迁移器：`migrate generate "create article"`。
+    /// 加 `--table <name>` 时生成带建表语句的骨架（id 主键 + 审计列）。
     Generate {
         /// 迁移名称，例如 "create article"。会变成文件名的一部分，空格换成下划线。
+        /// 与 `--table` 一起用时忽略。
         #[arg(value_name = "NAME")]
-        name: String,
+        name: Option<String>,
+        /// 按表名生成建表迁移骨架，例如 `--table article`。
+        #[arg(long = "table", value_name = "TABLE")]
+        table: Option<String>,
     },
     /// 执行待执行的迁移：先框架，后应用。
     Up {
@@ -346,12 +351,31 @@ pub async fn dispatch<W: io::Write>(
 ) -> Result<(), CommandError> {
     match cli.command {
         Command::Migrate { action } => match action {
-            Migrate::Generate { name } => {
-                let created = migrate::generate(
-                    &name,
-                    chrono::Local::now().naive_local(),
-                    &ctx.root.join("migration"),
-                )?;
+            Migrate::Generate { name, table } => {
+                let created = match (name, table) {
+                    (Some(name), None) => migrate::generate(
+                        &name,
+                        chrono::Local::now().naive_local(),
+                        &ctx.root.join("migration"),
+                    )?,
+                    (None, Some(table)) => migrate::generate_table(
+                        &table,
+                        chrono::Local::now().naive_local(),
+                        &ctx.root.join("migration"),
+                    )?,
+                    (Some(_), Some(_)) => {
+                        return Err(migrate::GenerateError::InvalidName(
+                            "NAME 与 --table 不能同时给".to_owned(),
+                        )
+                        .into());
+                    }
+                    (None, None) => {
+                        return Err(migrate::GenerateError::InvalidName(
+                            "需要给迁移名称，或用 --table 指定表名".to_owned(),
+                        )
+                        .into());
+                    }
+                };
                 writeln!(out, "created {}", created.file.display())?;
             }
             Migrate::Up {

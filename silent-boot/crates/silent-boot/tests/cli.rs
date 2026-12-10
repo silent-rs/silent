@@ -185,3 +185,46 @@ fn v5_migrate_generate_writes_the_file_and_registers_it() {
         "only lib.rs should exist"
     );
 }
+
+#[test]
+fn v5_migrate_generate_table_writes_a_create_table_migration() {
+    use silent_boot::cli::migrate::{self, GenerateError};
+
+    let crate_dir = tempfile::tempdir().expect("temp dir");
+    let src = crate_dir.path().join("src");
+    fs::create_dir_all(&src).expect("src dir");
+    fs::write(src.join("lib.rs"), MIGRATOR_TEMPLATE).expect("lib.rs");
+    let at =
+        NaiveDateTime::parse_from_str("2026-11-26 09:30:00", "%Y-%m-%d %H:%M:%S").expect("time");
+
+    let created = migrate::generate_table("article", at, crate_dir.path()).expect("generate");
+    assert_eq!(created.module, "m20261126_093000_create_article");
+    let body = fs::read_to_string(&created.file).expect("migration file");
+    // 建表骨架：主键 + 审计列 + down 删表，业务列留 TODO。
+    assert!(body.contains(".table(Article::Table)"), "{body}");
+    assert!(body.contains("ColumnDef::new(Article::Id)"), "{body}");
+    assert!(body.contains("ColumnDef::new(Article::CreatedBy)"), "{body}");
+    assert!(body.contains("ColumnDef::new(Article::DeletedAt)"), "{body}");
+    assert!(body.contains("async fn down"), "{body}");
+    assert!(body.contains("TODO"), "{body}");
+    // 登记进受管区块。
+    let lib = fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
+    assert!(lib.contains("pub mod m20261126_093000_create_article;"));
+    assert!(lib.contains("Box::new(m20261126_093000_create_article::Migration),"));
+
+    // 表名不合法：大写、连字符、数字开头、空。
+    for bad in ["Article", "my-table", "1article", ""] {
+        assert!(
+            matches!(
+                migrate::generate_table(bad, at, crate_dir.path()),
+                Err(GenerateError::InvalidName(_))
+            ),
+            "{bad:?} should be rejected"
+        );
+    }
+    // 同一秒重复生成：报错。
+    assert!(matches!(
+        migrate::generate_table("article", at, crate_dir.path()),
+        Err(GenerateError::AlreadyExists(_))
+    ));
+}
