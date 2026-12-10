@@ -21,7 +21,7 @@
 - [x] 前端静态资源与 SPA 兜底；`base_path`
 - [x] OpenAPI：`openapi` feature，挂载 Swagger UI，`Envelope`、`PageResult` 可以直接写进文档
 - [x] `dev` 和启动器打通：`--migrate`、待执行迁移的提示、页面脚本自动注入；构建没过时上一次的版本接着运行（F29）
-- [x] 脚手架 `new`：迁移 crate、实体 crate、分层的示例模块、接口测试、配置、Makefile、README、AGENTS.md；示例应用 `examples/demo`
+- [x] 脚手架 `new`：迁移 crate、实体 crate、分层的示例模块、接口测试、配置、Makefile、README、AGENTS.md；示例应用（不提交进仓库，本地用 `new` 生成，见 docs/demo.md）
 - [x] `migrate lint`、`baseline`、`repair`
 - [x] `healthcheck` 子命令
 - [x] 全局工具把 `migrate`、`generate`、`healthcheck` 转发给应用：`silent-boot migrate up`、`silent-boot generate entity` 都能在应用目录里直接用
@@ -62,7 +62,7 @@
 5. [x] `trusted_proxies` 配置和真实 IP 解析（只采信可信代理的转发头）
 6. [x] 配置里的 `auth`、`rbac` 段（含 `[auth.oidc]`）
 7. [x] 双节点下角色变更 5 秒内生效（`rbac_version` 轮询 + 短 TTL 缓存）
-8. [x] 管理前端基座：Vue 3 + Vite + shadcn 风格（Tailwind CSS 变量）、登录页（密码 + OIDC 入口）、主布局、动态菜单（`sys_menu` 组树，空时回退内置菜单）、系统管理四页（用户/角色/菜单/组，含新建/编辑/删除/分配弹窗）；请求层带 Session Cookie、401 用 refresh 重试一次；Vite 开发服务器代理 `/api`（D5）。源码在 `examples/demo/web/`，构建产物 `web/dist/` 由 rust-embed 嵌入；脚手架模板同步在 `crates/silent-boot-cli/templates/app/web/`
+8. [x] 管理前端基座：Vue 3 + Vite + shadcn 风格（Tailwind CSS 变量）、登录页（密码 + OIDC 入口）、主布局、动态菜单（`sys_menu` 组树，空时回退内置菜单）、系统管理四页（用户/角色/菜单/组，含新建/编辑/删除/分配弹窗）；请求层带 Session Cookie、401 用 refresh 重试一次；Vite 开发服务器代理 `/api`（D5）。源码在脚手架模板 `crates/silent-boot-cli/templates/app/web/`，构建产物 `web/dist/` 由 rust-embed 嵌入
 9. [x] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通、版本失效；OIDC mock IdP 全流程
 10. [x] OIDC client（`oidc` feature）：授权码 + PKCE、发现文档缓存、ID Token 验签、自动建用户
 11. [x] 系统数据管理：字典类型/数据、参数的 CRUD，操作日志与登录日志查询，在线用户列表与强制下线（权限码 `system:dict:*`、`system:config:*`、`system:log:list`、`system:online:*`）；前端新增字典、参数、日志、在线用户四页
@@ -78,5 +78,5 @@
 3. [x] `migrate generate --table <name>`：按表名生成 `create_<table>` 迁移骨架（主键 + 审计列 + `down` 删表，业务列留 TODO 占位），表名校验为合法 snake_case
 4. [x] `silent-boot check` 机检：dto 禁 `ActiveModel`、service 禁 HTTP 类型、api 禁 `Entity::`、业务 handler 必须有 `require` 声明（文件带 `// silent-boot: no-permission` 标记跳过）；有问题退出码 1
 5. [x] 模板可覆盖：生成器模板抽为 tera 文件（`src/cli/templates/*.tera`，编译进 crate），`--templates <dir>` 时同名文件覆盖内置模板
-6. [x] 对示例库 10 张表生成后 `cargo check` 通过；重复生成不破坏手改内容（本地验收：article + product + category/tag/order_item/customer/supplier/warehouse/shipment/review 共 10 张业务表走完 `migrate generate --table` → `migrate up` → `generate entity` → `generate module`，`cargo check`/`clippy` 干净，`silent-boot check` 33 文件无问题，重复生成全部 kept；验收产物未提交进 `examples/demo`，demo 仍与脚手架模板逐字一致，CI 的 example 作业继续守模板）
+6. [x] 对示例库 10 张表生成后 `cargo check` 通过；重复生成不破坏手改内容（本地验收：article + product + category/tag/order_item/customer/supplier/warehouse/shipment/review 共 10 张业务表走完 `migrate generate --table` → `migrate up` → `generate entity` → `generate module`，`cargo check`/`clippy` 干净，`silent-boot check` 33 文件无问题，重复生成全部 kept；验收产物未提交进仓库，demo 改为本地用 CLI 生成验证（见 docs/demo.md），CI 的 example 作业现场生成再验证）
 7. [x] "文章管理"从建表到联调端到端通过（本地验收：登录后 POST/GET/PUT/DELETE /api/articles 与 /api/products 均实测通过，审计字段写真实用户 ID，软删除后列表不返回）

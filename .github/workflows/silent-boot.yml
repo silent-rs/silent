@@ -65,7 +65,8 @@ jobs:
           workspaces: silent-boot
       - name: Check with the minimum supported Rust version
         run: cargo +1.94 check --workspace --all-features --all-targets
-  # examples/demo 是用 `silent-boot new` 生成之后提交的：守着模板不腐化，也是"生成出来就能跑"的证据。
+  # demo 不提交进仓库：作业里用 `silent-boot new` 现场生成，验证"生成出来就能跑"，也守着模板不腐化。
+  # 生成与验证步骤见 silent-boot/docs/demo.md。
   example:
     strategy:
       matrix:
@@ -83,11 +84,10 @@ jobs:
           workspaces: silent-boot
       - name: Install nextest
         uses: taiki-e/install-action@nextest
-      - name: The committed example is exactly what `silent-boot new` generates
+      - name: Generate the example app with `silent-boot new`
         working-directory: silent-boot/examples
         run: |
-          cargo run -q -p silent-boot-cli -- new demo --path-framework ../crates/silent-boot --path-silent ../../silent --force
-          git diff --exit-code -- demo
+          cargo run -q -p silent-boot-cli -- new demo --path-framework ../crates/silent-boot --path-silent ../../silent
       - name: Lint the example
         run: cargo clippy --manifest-path examples/demo/Cargo.toml --all-targets -- -D warnings
       - name: Test the example

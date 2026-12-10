@@ -620,6 +620,7 @@ impl From<check::CheckError> for CommandError {
     fn from(err: check::CheckError) -> Self {
         match err {
             check::CheckError::Io { source, .. } => CommandError::Io(source),
+            other => CommandError::Failed(other.to_string()),
         }
     }
 }

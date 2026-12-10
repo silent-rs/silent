@@ -307,3 +307,13 @@ fn check_passes_on_clean_tree() {
     assert!(report.findings.is_empty(), "{:?}", report.findings);
     assert_eq!(report.checked, 3);
 }
+
+#[test]
+fn check_errors_when_not_in_an_app_directory() {
+    use silent_boot::cli::check::{CheckError, check};
+
+    let root = tempfile::tempdir().expect("temp dir");
+    // 没有 src/dto|services|api：报错，而不是报 0 文件 ok。
+    let err = check(root.path()).expect_err("no app dirs");
+    assert!(matches!(err, CheckError::NoAppRoot { .. }), "{err:?}");
+}

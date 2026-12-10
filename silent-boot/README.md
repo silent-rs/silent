@@ -20,7 +20,7 @@
 | 具名执行锁（迁移和之后的定时任务共用） | `silent_boot::db::lock` |
 | 子命令：`migrate generate / up / down / status / lint / baseline / repair`、`generate entity`、`generate module`、`healthcheck` | `silent_boot::cli` |
 | 全局工具：`silent-boot new` 生成应用骨架，`silent-boot dev` 构建并运行应用、监听变更、重启、刷新页面；在终端里是分栏面板（左边重启、迁移、回退，右边日志），编译没过时上一次的版本接着跑 | `silent-boot-cli` |
-| 示例应用：由 `new` 生成后提交，带着一个"文章"示例模块和接口测试 | `examples/demo` |
+| 示例应用：不提交进仓库，本地用 `new` 生成验证（见 [docs/demo.md](docs/demo.md)），带着一个"文章"示例模块和接口测试 | `silent-boot new demo` |
 
 ## 跑一遍
 
@@ -56,13 +56,12 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features
 
-# 示例应用要和 `silent-boot new` 生成的一致
-cd examples && cargo run -q -p silent-boot-cli -- new demo --path-framework ../crates/silent-boot --path-silent ../../silent --force
-git diff --exit-code -- demo
+# 示例应用不提交进仓库：本地生成后验证（步骤见 docs/demo.md）
+cd examples && cargo run -q -p silent-boot-cli -- new demo --path-framework ../crates/silent-boot --path-silent ../../silent
 ```
 
-改了脚手架的模板之后要同步两处：模板在 `crates/silent-boot-cli/templates/app/`，提交的示例在 `examples/demo/`
-（CI 会重新生成一遍再比对）。模板里只有 `{{ name }}` 这种占位符，不留具体的取值。
+改了脚手架的模板之后不用同步副本：demo 不提交进仓库，CI 的 example 作业现场生成再验证。
+模板在 `crates/silent-boot-cli/templates/app/`，只有 `{{ name }}` 这种占位符，不留具体的取值。
 
 ## feature
 

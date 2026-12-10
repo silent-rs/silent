@@ -28,6 +28,12 @@ pub enum CheckError {
         /// 文件系统的错误。
         source: io::Error,
     },
+    /// 在应用根目录下找不到要检查的源码目录，说明不在应用目录里运行。
+    #[error("在 {} 下找不到 src/dto、src/services、src/api，确认在应用根目录（有 silent-boot.toml 的目录）里运行 check", root.display())]
+    NoAppRoot {
+        /// 传入的应用根目录。
+        root: PathBuf,
+    },
 }
 
 /// 一个问题。
@@ -80,16 +86,20 @@ impl CheckReport {
 
 /// 检查应用根目录下 `src/dto`、`src/services`、`src/api` 三个目录。
 ///
-/// 目录不存在时跳过（应用还没按脚手架结构建目录）。
+/// 三个目录都不存在时报错：说明不在应用目录里运行，继续报 ok 会假阳性。
 pub fn check(app_root: &Path) -> Result<CheckReport, CheckError> {
     let src = app_root.join("src");
     let mut report = CheckReport::default();
+    let mut any_dir = false;
     for (dir, layer) in [
         ("dto", Layer::Dto),
         ("services", Layer::Service),
         ("api", Layer::Api),
     ] {
         let dir_path = src.join(dir);
+        if dir_path.is_dir() {
+            any_dir = true;
+        }
         let mut files = Vec::new();
         collect_rs(&dir_path, &mut files)?;
         files.sort();
@@ -98,6 +108,11 @@ pub fn check(app_root: &Path) -> Result<CheckReport, CheckError> {
             report.checked += 1;
             check_file(&file, &source, layer, &mut report.findings);
         }
+    }
+    if !any_dir {
+        return Err(CheckError::NoAppRoot {
+            root: app_root.to_path_buf(),
+        });
     }
     report
         .findings
