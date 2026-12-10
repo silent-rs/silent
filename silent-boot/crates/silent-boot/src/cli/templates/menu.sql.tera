@@ -1,0 +1,8 @@
+-- {{ name }} 菜单（由 generate module 生成）。执行后在角色管理里分配给角色。
+INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)
+VALUES ('menu-{{ module }}', NULL, '{{ name }}', 'M', NULL, NULL, 10, 1, 1, datetime('now'), datetime('now'));
+INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)
+VALUES ('menu-{{ module }}-main', 'menu-{{ module }}', '{{ name }}管理', 'C', '/{{ module }}', '{{ module }}:list', 1, 1, 1, datetime('now'), datetime('now'));
+{% for action in actions %}INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)
+VALUES ('menu-{{ module }}-{{ action.code }}', 'menu-{{ module }}-main', '{{ action.label }}', 'F', NULL, '{{ module }}:{{ action.code }}', 1, 1, 1, datetime('now'), datetime('now'));
+{% endfor %}-- 路由路径是 /api/{{ path }}，前端页面路径是 /{{ module }}（按需改名）。

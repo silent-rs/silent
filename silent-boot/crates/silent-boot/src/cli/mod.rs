@@ -7,6 +7,7 @@
 //! 帮助信息、版本号和用法错误会打印到终端并退出进程；第一个参数不是框架认识的子命令时，
 //! [`parse_from`] 返回 `None`，由应用启动服务。
 
+pub mod check;
 pub mod healthcheck;
 pub mod lint;
 pub mod migrate;
@@ -38,6 +39,7 @@ pub const DATABASE_URL_ENV: &str = "SB_DATABASE_URL";
 ///
 /// 启用了 `codegen` feature 时还包括 `generate`，见 [`is_top_level`]。
 const TOP_LEVEL: &[&str] = &[
+    "check",
     "migrate",
     "healthcheck",
     "help",
@@ -72,6 +74,9 @@ pub struct Cli {
 /// 顶层子命令。
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// 分层规范与权限声明机检：dto 不碰 ActiveModel、service 不感知 HTTP、
+    /// api 不直接查库、业务 handler 必须声明权限。有问题时退出码是 1，可以直接放进 CI。
+    Check,
     /// 执行迁移、查看状态。
     Migrate {
         /// 迁移相关的动作。
@@ -100,10 +105,15 @@ pub enum Command {
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum Migrate {
     /// 生成一条迁移的文件并登记到迁移器：`migrate generate "create article"`。
+    /// 加 `--table <name>` 时生成带建表语句的骨架（id 主键 + 审计列）。
     Generate {
         /// 迁移名称，例如 "create article"。会变成文件名的一部分，空格换成下划线。
+        /// 与 `--table` 一起用时忽略。
         #[arg(value_name = "NAME")]
-        name: String,
+        name: Option<String>,
+        /// 按表名生成建表迁移骨架，例如 `--table article`。
+        #[arg(long = "table", value_name = "TABLE")]
+        table: Option<String>,
     },
     /// 执行待执行的迁移：先框架，后应用。
     Up {
@@ -205,6 +215,9 @@ pub enum Generate {
         /// 只列出会写出、会变化的文件，不写入。
         #[arg(long)]
         dry_run: bool,
+        /// 模板覆盖目录：同名模板文件（dto.rs.tera 等）存在时优先用它。
+        #[arg(long = "templates", value_name = "DIR")]
+        templates: Option<PathBuf>,
         /// 覆盖配置里的数据库地址。
         #[arg(long, value_name = "URL")]
         database_url: Option<String>,
@@ -345,13 +358,42 @@ pub async fn dispatch<W: io::Write>(
     out: &mut W,
 ) -> Result<(), CommandError> {
     match cli.command {
+        Command::Check => {
+            let report = check::check(&ctx.root)?;
+            report.write_to(out)?;
+            if !report.findings.is_empty() {
+                return Err(CommandError::Failed(format!(
+                    "check 发现 {} 个问题",
+                    report.findings.len()
+                )));
+            }
+        }
         Command::Migrate { action } => match action {
-            Migrate::Generate { name } => {
-                let created = migrate::generate(
-                    &name,
-                    chrono::Local::now().naive_local(),
-                    &ctx.root.join("migration"),
-                )?;
+            Migrate::Generate { name, table } => {
+                let created = match (name, table) {
+                    (Some(name), None) => migrate::generate(
+                        &name,
+                        chrono::Local::now().naive_local(),
+                        &ctx.root.join("migration"),
+                    )?,
+                    (None, Some(table)) => migrate::generate_table(
+                        &table,
+                        chrono::Local::now().naive_local(),
+                        &ctx.root.join("migration"),
+                    )?,
+                    (Some(_), Some(_)) => {
+                        return Err(migrate::GenerateError::InvalidName(
+                            "NAME 与 --table 不能同时给".to_owned(),
+                        )
+                        .into());
+                    }
+                    (None, None) => {
+                        return Err(migrate::GenerateError::InvalidName(
+                            "需要给迁移名称，或用 --table 指定表名".to_owned(),
+                        )
+                        .into());
+                    }
+                };
                 writeln!(out, "created {}", created.file.display())?;
             }
             Migrate::Up {
@@ -523,6 +565,7 @@ pub async fn dispatch<W: io::Write>(
                     table,
                     force,
                     dry_run,
+                    templates,
                     database_url,
                 },
         } => {
@@ -534,6 +577,7 @@ pub async fn dispatch<W: io::Write>(
                 table,
                 force,
                 dry_run,
+                templates_dir: templates,
             };
             let generated = module::generate_module(&url, &ctx.root, &options).await?;
             writeln!(
@@ -570,6 +614,15 @@ fn self_listen(config: &AppConfig) -> Option<std::net::SocketAddr> {
         addr.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     }
     Some(addr)
+}
+
+impl From<check::CheckError> for CommandError {
+    fn from(err: check::CheckError) -> Self {
+        match err {
+            check::CheckError::Io { source, .. } => CommandError::Io(source),
+            other => CommandError::Failed(other.to_string()),
+        }
+    }
 }
 
 /// 让调用方不必显式写 `From<GenerateError>`。

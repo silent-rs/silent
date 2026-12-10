@@ -33,7 +33,7 @@ jwt = ["auth", "dep:jsonwebtoken"]
 data-admin = ["auth", "codegen"]
 # `generate entity`：sea-orm-codegen 和库结构发现。只在开发时需要，默认不开。
 # 体积数据见 docs/m0-verification.md 的 V17。
-codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx"]
+codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx", "dep:tera"]
 
 [dependencies]
 silent.workspace = true
@@ -67,6 +67,7 @@ postcard = { version = "1", features = ["use-std"], optional = true }
 sea-orm-codegen = { workspace = true, optional = true }
 sea-schema = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
+tera = { version = "2.4", features = ["glob_fs"], optional = true }
 
 [dev-dependencies]
 silent = { workspace = true, features = ["static", "test"] }

@@ -2,5 +2,6 @@
 # 发给应用的产物，必须入库：模板用 include_str! 嵌进 silent-boot-cli，缺了会编译失败。
 !AGENTS.md
 
-# 本地验证用的脚手架副本，不进仓库（正式示例在 examples/demo）
+# 本地用 CLI 生成的 demo 只在本地验证，不进仓库（生成方法见 docs/demo.md）。
 /demo/
+/examples/
