@@ -8,6 +8,8 @@
 //! [`parse_from`] 返回 `None`，由应用启动服务。
 
 pub mod check;
+#[allow(unsafe_code)]
+pub mod daemon;
 pub mod healthcheck;
 pub mod lint;
 pub mod migrate;
@@ -40,6 +42,8 @@ pub const DATABASE_URL_ENV: &str = "SB_DATABASE_URL";
 /// 启用了 `codegen` feature 时还包括 `generate`，见 [`is_top_level`]。
 const TOP_LEVEL: &[&str] = &[
     "check",
+    "start",
+    "stop",
     "migrate",
     "healthcheck",
     "help",
@@ -92,6 +96,14 @@ pub enum Command {
         #[arg(long, value_name = "DURATION")]
         timeout: Option<String>,
     },
+    /// 启动应用。`--daemon` 时后台运行：日志写到 `logs/app.log`，pid 写到 `run/app.pid`。
+    Start {
+        /// 后台运行（守护进程模式）。
+        #[arg(long)]
+        daemon: bool,
+    },
+    /// 停止守护进程模式启动的应用：发 SIGTERM 优雅关停，超时强杀。
+    Stop,
     /// 生成代码。只在启用 `codegen` feature 时存在。
     #[cfg(feature = "codegen")]
     Generate {
@@ -358,6 +370,33 @@ pub async fn dispatch<W: io::Write>(
     out: &mut W,
 ) -> Result<(), CommandError> {
     match cli.command {
+        Command::Start { daemon } => {
+            if daemon {
+                // 把自己再拉起一份（去掉 start 参数）后台运行。
+                let exe = std::env::current_exe()
+                    .map_err(|e| CommandError::Failed(format!("拿不到当前可执行文件路径：{e}")))?;
+                let args: Vec<std::ffi::OsString> = std::env::args_os()
+                    .skip(2)
+                    .filter(|a| a != "--daemon")
+                    .collect();
+                let pid = daemon::start_daemon(&ctx.root, &exe, &args)?;
+                writeln!(
+                    out,
+                    "started pid {pid} (log: {})",
+                    daemon::log_path(&ctx.root).display()
+                )?;
+            } else {
+                // 前台启动：start 不带 --daemon 等于直接运行，走 run() 的服务路径。
+                // dispatch 拿不到 serve 回调，这里明确提示改用无参数启动。
+                return Err(CommandError::Failed(
+                    "start 不带 --daemon 时直接运行二进制即可（无参数启动服务）".to_owned(),
+                ));
+            }
+        }
+        Command::Stop => {
+            let pid = daemon::stop_daemon(&ctx.root, daemon::STOP_GRACE)?;
+            writeln!(out, "stopped pid {pid}")?;
+        }
         Command::Check => {
             let report = check::check(&ctx.root)?;
             report.write_to(out)?;
@@ -614,6 +653,15 @@ fn self_listen(config: &AppConfig) -> Option<std::net::SocketAddr> {
         addr.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     }
     Some(addr)
+}
+
+impl From<daemon::DaemonError> for CommandError {
+    fn from(err: daemon::DaemonError) -> Self {
+        match err {
+            daemon::DaemonError::Io { source, .. } => CommandError::Io(source),
+            other => CommandError::Failed(other.to_string()),
+        }
+    }
 }
 
 impl From<check::CheckError> for CommandError {

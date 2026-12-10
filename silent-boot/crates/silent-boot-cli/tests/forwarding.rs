@@ -75,7 +75,16 @@ fn help_lists_the_forwarded_commands_and_unknown_ones_are_rejected() {
     let output = tool().arg("--help").output().expect("help");
     assert!(output.status.success());
     let help = stdout(&output);
-    for word in ["new", "dev", "migrate", "generate", "healthcheck", "--bin"] {
+    for word in [
+        "new",
+        "dev",
+        "migrate",
+        "generate",
+        "healthcheck",
+        "start",
+        "stop",
+        "--bin",
+    ] {
         assert!(help.contains(word), "{word} is listed:\n{help}");
     }
     let output = tool().arg("bogus").output().expect("bogus");

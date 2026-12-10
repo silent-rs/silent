@@ -97,6 +97,20 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         args: Vec<OsString>,
     },
+    /// 在应用里执行 `start …`：`--daemon` 后台运行，日志写到 `logs/app.log`，pid 写到 `run/app.pid`。
+    #[command(disable_help_flag = true)]
+    Start {
+        /// 交给应用的参数，例如 `--daemon`。
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<OsString>,
+    },
+    /// 在应用里执行 `stop`：停掉守护进程模式启动的应用。
+    #[command(disable_help_flag = true)]
+    Stop {
+        /// 交给应用的参数（一般没有）。
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<OsString>,
+    },
 }
 
 #[tokio::main]
@@ -121,6 +135,8 @@ async fn main() -> ExitCode {
         Command::Migrate { args } => forward_to_app(cli.bin, "migrate", args).await,
         Command::Generate { args } => forward_to_app(cli.bin, "generate", args).await,
         Command::Healthcheck { args } => forward_to_app(cli.bin, "healthcheck", args).await,
+        Command::Start { args } => forward_to_app(cli.bin, "start", args).await,
+        Command::Stop { args } => forward_to_app(cli.bin, "stop", args).await,
     };
     match result {
         Ok(code) => code,
