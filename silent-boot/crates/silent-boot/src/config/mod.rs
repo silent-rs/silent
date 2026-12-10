@@ -432,6 +432,7 @@ impl OidcConfig {
         for (name, value) in [
             ("auth.oidc.issuer", &self.issuer),
             ("auth.oidc.client_id", &self.client_id),
+            ("auth.oidc.client_secret", &self.client_secret),
             ("auth.oidc.redirect_uri", &self.redirect_uri),
         ] {
             if value.is_empty() {
