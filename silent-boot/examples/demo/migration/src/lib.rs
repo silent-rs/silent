@@ -14,6 +14,15 @@ impl MigratorTrait for Migrator {
         vec![
             // <silent-boot:gen:list>
             Box::new(m20261126_000001_create_article::Migration),
+            Box::new(m20261210_134257_create_product::Migration),
+            Box::new(m20261210_134635_create_category::Migration),
+            Box::new(m20261210_134645_create_tag::Migration),
+            Box::new(m20261210_134649_create_order_item::Migration),
+            Box::new(m20261210_134653_create_customer::Migration),
+            Box::new(m20261210_134657_create_supplier::Migration),
+            Box::new(m20261210_134701_create_warehouse::Migration),
+            Box::new(m20261210_134705_create_shipment::Migration),
+            Box::new(m20261210_134710_create_review::Migration),
             // </silent-boot:gen:list>
         ]
     }
@@ -21,4 +30,13 @@ impl MigratorTrait for Migrator {
 
 // <silent-boot:gen:mods>
 pub mod m20261126_000001_create_article;
+pub mod m20261210_134257_create_product;
+pub mod m20261210_134635_create_category;
+pub mod m20261210_134645_create_tag;
+pub mod m20261210_134649_create_order_item;
+pub mod m20261210_134653_create_customer;
+pub mod m20261210_134657_create_supplier;
+pub mod m20261210_134701_create_warehouse;
+pub mod m20261210_134705_create_shipment;
+pub mod m20261210_134710_create_review;
 // </silent-boot:gen:mods>

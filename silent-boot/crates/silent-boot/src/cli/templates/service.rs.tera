@@ -18,7 +18,7 @@ impl {{ name }}Service {
     pub async fn page(
         db: &sea_orm::DatabaseConnection,
         page: &PageQuery,
-        query: &{{ name }}QueryDto,
+        {% if keyword %}query: &{{ name }}QueryDto,{% else %}_query: &{{ name }}QueryDto,{% endif %}
     ) -> AppResult<PageResult<{{ name }}Dto>> {
         let mut select = {{ module }}::Entity::find();
 {% if soft_delete %}        select = select.filter({{ module }}::Column::DeletedAt.is_null());
@@ -35,7 +35,7 @@ impl {{ name }}Service {
         existing(db, {{ pk_field }}).await.map({{ name }}Dto::from)
     }
 
-    pub async fn create(db: &sea_orm::DatabaseConnection, input: &Create{{ name }}Dto, user_id: &str) -> AppResult<{{ name }}Dto> {
+    pub async fn create(db: &sea_orm::DatabaseConnection, {% if inputs %}input: &Create{{ name }}Dto,{% else %}_input: &Create{{ name }}Dto,{% endif %} user_id: &str) -> AppResult<{{ name }}Dto> {
 {% if now_needed %}        let now = chrono::Local::now().naive_local();
 {% endif %}        let model = {{ module }}::ActiveModel {
 {% if auto_increment %}            {{ pk_field }}: sea_orm::ActiveValue::NotSet,
@@ -56,7 +56,7 @@ impl {{ name }}Service {
     pub async fn update(
         db: &sea_orm::DatabaseConnection,
         {{ pk_field }}: &{{ pk_type }},
-        input: &Update{{ name }}Dto,
+        {% if inputs %}input: &Update{{ name }}Dto,{% else %}_input: &Update{{ name }}Dto,{% endif %}
         user_id: &str,
     ) -> AppResult<{{ name }}Dto> {
         let mut model: {{ module }}::ActiveModel = existing(db, {{ pk_field }}).await?.into();

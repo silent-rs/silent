@@ -4,4 +4,13 @@ pub mod article;
 
 // `generate module` 生成的模块登记在这个区块里。
 // <silent-boot:gen:mods>
+pub mod category;
+pub mod customer;
+pub mod order_item;
+pub mod product;
+pub mod review;
+pub mod shipment;
+pub mod supplier;
+pub mod tag;
+pub mod warehouse;
 // </silent-boot:gen:mods>

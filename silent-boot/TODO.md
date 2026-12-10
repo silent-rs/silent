@@ -70,3 +70,13 @@
 12. [x] 通用数据管理（`data-admin` feature）：按库结构对业务表动态增删改查（`/api/data/*`，权限码 `system:data:*`），表结构由 sea-schema 发现、数据操作由 sea-query 动态语句执行；排除迁移跟踪表与全部系统表（用户/角色/组/日志等已有专用页）；有 `deleted_at` 列时软删除，审计列服务端写入；前端新增数据管理页（表列表 → 行列表 → 编辑弹窗）；表/列中文名来自数据库注释（迁移用 `commented_column`/`commented_table` helper：MySQL 写真实 COMMENT，SQLite/PostgreSQL 写 `-- 注释` 进建表 SQL 后解析读回），无注释回退字段名
 13. [x] JWT 访问令牌（`jwt` feature）：`[auth.jwt]` 配置（secret/issuer/audience），启用后 access token 签发为 JWT（HS256），refresh 仍用不透明令牌存库轮换；中间件先本地验签再查库确认未撤销（强制下线立即生效）；适合 App 等没有 Cookie 的客户端用 Bearer JWT 调用
 14. [x] 统一认证路径：Web Session 改签名 Cookie 存储（`SignedCookieStore`，HMAC 签名，密钥 `auth.session_secret`，未配时复用 JWT secret 或随机生成），中间件三条来源（Session user_id / JWT sub / 不透明令牌）汇聚到同一份权限快照，前两条不查令牌表；Session 与 JWT 都带 `rbac_version`，强制下线/重置密码递增版本后旧凭证立即失效
+
+## M3 代码生成（CLI）（进行中，分支 `feature/m3-codegen`，叠加在 M2 之上）
+完成标准见 `PLAN.md` §5。逐条对照：
+1. [x] `generate module` 生成代码带权限声明：每个 handler 加 `CurrentUser` 参数和首行 `user.require("<module>:<action>")`，写操作传 `&user.user_id` 给 service，审计字段写真实用户 ID
+2. [x] `generate module` 生成菜单 SQL（`menu-<module>.sql`：目录+菜单+按钮行，权限码与 handler 对齐）和前端页面（`web/src/views/<Module>View.vue`：表格+搜索+新建/编辑弹窗+删除）
+3. [x] `migrate generate --table <name>`：按表名生成 `create_<table>` 迁移骨架（主键 + 审计列 + `down` 删表，业务列留 TODO 占位），表名校验为合法 snake_case
+4. [x] `silent-boot check` 机检：dto 禁 `ActiveModel`、service 禁 HTTP 类型、api 禁 `Entity::`、业务 handler 必须有 `require` 声明（文件带 `// silent-boot: no-permission` 标记跳过）；有问题退出码 1
+5. [x] 模板可覆盖：生成器模板抽为 tera 文件（`src/cli/templates/*.tera`，编译进 crate），`--templates <dir>` 时同名文件覆盖内置模板
+6. [ ] 对示例库 10 张表生成后 `cargo check` 通过；重复生成不破坏手改内容
+7. [ ] "文章管理"从建表到联调端到端通过

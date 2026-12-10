@@ -3,3 +3,12 @@
 pub mod prelude;
 
 pub mod article;
+pub mod category;
+pub mod customer;
+pub mod order_item;
+pub mod product;
+pub mod review;
+pub mod shipment;
+pub mod supplier;
+pub mod tag;
+pub mod warehouse;

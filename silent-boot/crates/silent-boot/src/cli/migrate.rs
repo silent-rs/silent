@@ -139,49 +139,50 @@ fn table_skeleton(table: &str) -> String {
          \x20   async fn up(manager: &SchemaManager) -> Result<(), DbErr> {{\n\
          \x20       manager\n\
          \x20           .create_table(\n\
-         \x20               Table::create()\n\
-         \x20                   .table({enum_name}::Table)\n\
-         \x20                   .if_not_exists()\n\
-         \x20                   .col(\n\
-         \x20                       ColumnDef::new({enum_name}::Id)\n\
-         \x20                           .string()\n\
-         \x20                           .not_null()\n\
-         \x20                           .primary_key()\n\
-         \x20                           .comment(\"{table} 编号\"),\n\
-         \x20                   )\n\
-         \x20                   .col(\n\
-         \x20                       ColumnDef::new({enum_name}::CreatedBy)\n\
-         \x20                           .string()\n\
-         \x20                           .not_null()\n\
-         \x20                           .comment(\"创建人\"),\n\
-         \x20                   )\n\
-         \x20                   .col(\n\
-         \x20                       ColumnDef::new({enum_name}::UpdatedBy)\n\
-         \x20                           .string()\n\
-         \x20                           .not_null()\n\
-         \x20                           .comment(\"更新人\"),\n\
-         \x20                   )\n\
-         \x20                   .col(\n\
-         \x20                       ColumnDef::new({enum_name}::CreatedAt)\n\
-         \x20                           .date_time()\n\
-         \x20                           .not_null()\n\
-         \x20                           .comment(\"创建时间\"),\n\
-         \x20                   )\n\
-         \x20                   .col(\n\
-         \x20                       ColumnDef::new({enum_name}::UpdatedAt)\n\
-         \x20                           .date_time()\n\
-         \x20                           .not_null()\n\
-         \x20                           .comment(\"更新时间\"),\n\
-         \x20                   )\n\
-         \x20                   .col(\n\
-         \x20                       ColumnDef::new({enum_name}::DeletedAt)\n\
-         \x20                           .date_time()\n\
-         \x20                           .comment(\"删除时间\"),\n\
-         \x20                   )\n\
+         \x20               commented_table(\n\
+         \x20                   manager,\n\
+         \x20                   Table::create()\n\
+         \x20                       .table({enum_name}::Table)\n\
+         \x20                       .if_not_exists()\n\
+         \x20                       .col(\n\
+         \x20                           ColumnDef::new({enum_name}::Id)\n\
+         \x20                               .string()\n\
+         \x20                               .not_null()\n\
+         \x20                               .primary_key()\n\
+         \x20                               .comment(\"{table} 编号\"),\n\
+         \x20                       )\n\
+         \x20                       .col(\n\
+         \x20                           ColumnDef::new({enum_name}::CreatedBy)\n\
+         \x20                               .string()\n\
+         \x20                               .comment(\"创建人\"),\n\
+         \x20                       )\n\
+         \x20                       .col(\n\
+         \x20                           ColumnDef::new({enum_name}::UpdatedBy)\n\
+         \x20                               .string()\n\
+         \x20                               .comment(\"更新人\"),\n\
+         \x20                       )\n\
+         \x20                       .col(\n\
+         \x20                           ColumnDef::new({enum_name}::CreatedAt)\n\
+         \x20                               .date_time()\n\
+         \x20                               .not_null()\n\
+         \x20                               .comment(\"创建时间\"),\n\
+         \x20                       )\n\
+         \x20                       .col(\n\
+         \x20                           ColumnDef::new({enum_name}::UpdatedAt)\n\
+         \x20                               .date_time()\n\
+         \x20                               .not_null()\n\
+         \x20                               .comment(\"更新时间\"),\n\
+         \x20                       )\n\
+         \x20                       .col(\n\
+         \x20                           ColumnDef::new({enum_name}::DeletedAt)\n\
+         \x20                               .date_time()\n\
+         \x20                               .comment(\"删除时间\"),\n\
+         \x20                       )\n\
+         \x20                       .to_owned(),\n\
+         \x20                   \"{table}\",\n\
+         \x20               ),\n\
          \x20           )\n\
-         \x20           .to_owned(),\n\
-         \x20       )\n\
-         \x20       .await\n\
+         \x20           .await\n\
          \x20   }}\n\
          \n\
          \x20   async fn down(manager: &SchemaManager) -> Result<(), DbErr> {{\n\
