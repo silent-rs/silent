@@ -30,6 +30,12 @@ const routes: RouteRecordRaw[] = [
         meta: { perm: 'system:role:list' },
       },
       {
+        path: 'system/menu',
+        name: 'system-menu',
+        component: () => import('@/views/system/MenuView.vue'),
+        meta: { perm: 'system:menu:list' },
+      },
+      {
         path: 'system/group',
         name: 'system-group',
         component: () => import('@/views/system/GroupView.vue'),

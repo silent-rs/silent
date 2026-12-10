@@ -10,6 +10,7 @@ import type {
   OnlineUserItem,
   OperationLogItem,
   PageResult,
+  RoleDetail,
   RoleItem,
   TokenPair,
   UserItem,
@@ -43,6 +44,7 @@ export const userApi = {
 
 export const roleApi = {
   list: () => api.get<RoleItem[]>('/api/system/role'),
+  get: (id: string) => api.get<RoleDetail>(`/api/system/role/${id}`),
   create: (body: Record<string, unknown>) => api.post<RoleItem>('/api/system/role', body),
   update: (id: string, body: Record<string, unknown>) =>
     api.put<RoleItem>(`/api/system/role/${id}`, body),
@@ -53,9 +55,13 @@ export const roleApi = {
     api.put<null>(`/api/system/role/${id}/groups`, { groupIds }),
 }
 
-// 菜单管理页面暂时去除：只保留列表读取（动态菜单、角色分配菜单在用）。
+// 菜单管理：列表读取供动态菜单和角色分配菜单使用，写操作供菜单管理页使用。
 export const menuApi = {
   list: () => api.get<MenuItem[]>('/api/system/menu'),
+  create: (body: Record<string, unknown>) => api.post<MenuItem>('/api/system/menu', body),
+  update: (id: string, body: Record<string, unknown>) =>
+    api.put<MenuItem>(`/api/system/menu/${id}`, body),
+  remove: (id: string) => api.delete<null>(`/api/system/menu/${id}`),
 }
 
 export const groupApi = {

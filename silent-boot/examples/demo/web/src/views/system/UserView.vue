@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { roleApi, userApi } from '@/api'
 import { ApiError } from '@/api/request'
@@ -25,6 +25,7 @@ const editingId = ref<string | null>(null)
 const editForm = ref({ nickname: '', email: '', phone: '', status: 1 })
 const assignUserId = ref<string | null>(null)
 const selectedRoles = ref<string[]>([])
+const roleKeyword = ref('')
 
 function showErr(e: unknown) {
   error.value = e instanceof ApiError ? `${e.message}（traceId: ${e.traceId}）` : String(e)
@@ -85,10 +86,26 @@ function openEdit(u: { id: string; nickname: string | null; email: string | null
   }
 }
 
-function openAssign(id: string) {
+async function openAssign(id: string) {
   assignUserId.value = id
-  selectedRoles.value = []
+  roleKeyword.value = ''
+  try {
+    const detail = await userApi.get(id)
+    selectedRoles.value = [...(detail.roleCodes ?? [])]
+  } catch (e) {
+    showErr(e)
+    selectedRoles.value = []
+  }
 }
+
+const filteredRoles = computed(() => {
+  const kw = roleKeyword.value.trim().toLowerCase()
+  const all = rolesQuery.data.value ?? []
+  if (!kw) return all
+  return all.filter(
+    (r) => r.name.toLowerCase().includes(kw) || r.code.toLowerCase().includes(kw),
+  )
+})
 </script>
 
 <template>
@@ -202,10 +219,19 @@ function openAssign(id: string) {
     <div v-if="assignUserId" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" @click.self="assignUserId = null">
       <div class="w-full max-w-md space-y-3 rounded-lg bg-card p-6">
         <h2 class="text-lg font-semibold">分配角色</h2>
-        <label v-for="r in rolesQuery.data.value ?? []" :key="r.id" class="flex items-center gap-2 text-sm">
-          <input v-model="selectedRoles" type="checkbox" :value="r.code" />
-          {{ r.name }}（{{ r.code }}）
-        </label>
+        <input
+          v-model="roleKeyword"
+          placeholder="搜索角色名/编码"
+          class="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+        />
+        <p class="text-xs text-muted-foreground">已选 {{ selectedRoles.length }} 项。</p>
+        <div class="max-h-64 space-y-1 overflow-y-auto">
+          <label v-for="r in filteredRoles" :key="r.id" class="flex items-center gap-2 text-sm">
+            <input v-model="selectedRoles" type="checkbox" :value="r.code" />
+            {{ r.name }}（{{ r.code }}）
+          </label>
+          <p v-if="filteredRoles.length === 0" class="py-4 text-center text-sm text-muted-foreground">暂无角色</p>
+        </div>
         <div class="flex justify-end gap-2 pt-2">
           <button class="h-9 rounded-md border px-4 text-sm hover:bg-accent" @click="assignUserId = null">取消</button>
           <button class="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90" @click="assignMut.mutate()">保存</button>

@@ -1028,6 +1028,29 @@ impl AuthService {
         Ok(roles)
     }
 
+    /// 角色详情（含已分配的菜单 ID 和组 ID，供分配弹窗回显）。
+    pub async fn get_role(
+        &self,
+        role_id: &str,
+    ) -> AppResult<(sys_role::Model, Vec<String>, Vec<String>)> {
+        let role = sys_role::Entity::find_by_id(role_id.to_owned())
+            .filter(sys_role::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色"))?;
+        let menu_links = sys_role_menu::Entity::find()
+            .filter(sys_role_menu::Column::RoleId.eq(role_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        let menu_ids: Vec<String> = menu_links.into_iter().map(|l| l.menu_id).collect();
+        let group_links = sys_role_group::Entity::find()
+            .filter(sys_role_group::Column::RoleId.eq(role_id.to_owned()))
+            .all(&self.db)
+            .await?;
+        let group_ids: Vec<String> = group_links.into_iter().map(|l| l.group_id).collect();
+        Ok((role, menu_ids, group_ids))
+    }
+
     /// 创建角色。编码重复返回 409。
     pub async fn create_role(&self, input: &NewRole, operator: &str) -> AppResult<sys_role::Model> {
         let existing = sys_role::Entity::find()

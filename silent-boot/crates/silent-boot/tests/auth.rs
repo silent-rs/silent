@@ -593,34 +593,15 @@ async fn admin_crud_and_assignment_flow() {
     let group: serde_json::Value = res.json().await;
     let group_id = group["data"]["id"].as_str().expect("group id").to_owned();
 
-    // 建菜单（按钮权限）：菜单管理接口已暂时去除，直接写库建一行。
-    let menu_id = {
-        let db = app.state().db.db();
-        let now = chrono::Local::now().naive_local();
-        let id = scru128::new_string();
-        sys_menu::ActiveModel {
-            id: Set(id.clone()),
-            parent_id: Set(None),
-            name: Set("文章列表".to_owned()),
-            menu_type: Set("F".to_owned()),
-            path: Set(None),
-            component: Set(None),
-            permission: Set(Some("article:list".to_owned())),
-            icon: Set(None),
-            sort: Set(1),
-            visible: Set(1),
-            status: Set(1),
-            created_by: Set(None),
-            updated_by: Set(None),
-            created_at: Set(now),
-            updated_at: Set(now),
-            deleted_at: Set(None),
-        }
-        .insert(db)
-        .await
-        .expect("insert menu");
-        id
-    };
+    // 建菜单（按钮权限）。
+    let res = TestClient::post("/api/system/menu")
+        .header("authorization", &auth)
+        .json(&json!({ "name": "文章列表", "menuType": "F", "permission": "article:list", "sort": 1 }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
+    let menu: serde_json::Value = res.json().await;
+    let menu_id = menu["data"]["id"].as_str().expect("menu id").to_owned();
 
     // 建角色并分配菜单。
     let res = TestClient::post("/api/system/role")
@@ -637,6 +618,15 @@ async fn admin_crud_and_assignment_flow() {
         .send(app.router())
         .await;
     assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    // 角色详情应回显已分配的菜单 ID（分配弹窗回显用）。
+    let res = TestClient::get(&format!("/api/system/role/{role_id}"))
+        .header("authorization", &auth)
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let detail: serde_json::Value = res.json().await;
+    assert_eq!(detail["data"]["menuIds"], json!([menu_id]), "{detail}");
+    assert_eq!(detail["data"]["groupIds"], json!([]), "{detail}");
 
     // 建用户并分配角色。
     let res = TestClient::post("/api/system/user")

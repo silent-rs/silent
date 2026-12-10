@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { groupApi, menuApi, roleApi } from '@/api'
 import { ApiError } from '@/api/request'
@@ -21,6 +21,8 @@ const assignMenusId = ref<string | null>(null)
 const selectedMenus = ref<string[]>([])
 const assignGroupsId = ref<string | null>(null)
 const selectedGroups = ref<string[]>([])
+const menuKeyword = ref('')
+const groupKeyword = ref('')
 
 function showErr(e: unknown) {
   error.value = e instanceof ApiError ? `${e.message}（traceId: ${e.traceId}）` : String(e)
@@ -78,6 +80,131 @@ function openEdit(r: { id: string; name: string; sort: number; status: number; d
   editingId.value = r.id
   editForm.value = { name: r.name, sort: r.sort, status: r.status, dataScope: r.dataScope, remark: r.remark ?? '' }
 }
+
+// 打开分配弹窗时拉角色详情回显已选（菜单 ID / 组 ID）。
+async function openAssignMenus(id: string) {
+  assignMenusId.value = id
+  menuKeyword.value = ''
+  try {
+    const detail = await roleApi.get(id)
+    selectedMenus.value = [...detail.menuIds]
+  } catch (e) {
+    showErr(e)
+    selectedMenus.value = []
+  }
+}
+async function openAssignGroups(id: string) {
+  assignGroupsId.value = id
+  groupKeyword.value = ''
+  try {
+    const detail = await roleApi.get(id)
+    selectedGroups.value = [...detail.groupIds]
+  } catch (e) {
+    showErr(e)
+    selectedGroups.value = []
+  }
+}
+
+// 菜单树（按 parentId 组树，关键字过滤时保留命中节点的祖先链）。
+interface MenuTreeNode {
+  id: string
+  name: string
+  permission: string | null
+  menuType: string
+  children: MenuTreeNode[]
+}
+const menuTree = computed<MenuTreeNode[]>(() => {
+  const all = menusQuery.data.value ?? []
+  const byId = new Map<string, MenuTreeNode>()
+  for (const m of all) {
+    byId.set(m.id, { id: m.id, name: m.name, permission: m.permission, menuType: m.menuType, children: [] })
+  }
+  const roots: MenuTreeNode[] = []
+  for (const m of all) {
+    const node = byId.get(m.id)!
+    if (m.parentId && byId.has(m.parentId)) {
+      byId.get(m.parentId)!.children.push(node)
+    } else {
+      roots.push(node)
+    }
+  }
+  const kw = menuKeyword.value.trim().toLowerCase()
+  if (!kw) return roots
+  const filter = (nodes: MenuTreeNode[]): MenuTreeNode[] =>
+    nodes
+      .map((n) => ({ ...n, children: filter(n.children) }))
+      .filter(
+        (n) =>
+          n.name.toLowerCase().includes(kw) ||
+          (n.permission ?? '').toLowerCase().includes(kw) ||
+          n.children.length > 0,
+      )
+  return filter(roots)
+})
+
+// 组树（同样按 parentId 组树 + 关键字过滤）。
+interface GroupTreeNode {
+  id: string
+  name: string
+  children: GroupTreeNode[]
+}
+const groupTree = computed<GroupTreeNode[]>(() => {
+  const all = groupsQuery.data.value ?? []
+  const byId = new Map<string, GroupTreeNode>()
+  for (const g of all) {
+    byId.set(g.id, { id: g.id, name: g.name, children: [] })
+  }
+  const roots: GroupTreeNode[] = []
+  for (const g of all) {
+    const node = byId.get(g.id)!
+    if (g.parentId && byId.has(g.parentId)) {
+      byId.get(g.parentId)!.children.push(node)
+    } else {
+      roots.push(node)
+    }
+  }
+  const kw = groupKeyword.value.trim().toLowerCase()
+  if (!kw) return roots
+  const filter = (nodes: GroupTreeNode[]): GroupTreeNode[] =>
+    nodes
+      .map((n) => ({ ...n, children: filter(n.children) }))
+      .filter((n) => n.name.toLowerCase().includes(kw) || n.children.length > 0)
+  return filter(roots)
+})
+
+// 父子联动：勾选父节点时连带子孙；取消父节点时连带子孙一起取消。
+function toggleMenu(node: MenuTreeNode, checked: boolean) {
+  const ids: string[] = []
+  const collect = (n: MenuTreeNode) => {
+    ids.push(n.id)
+    n.children.forEach(collect)
+  }
+  collect(node)
+  if (checked) {
+    selectedMenus.value = Array.from(new Set([...selectedMenus.value, ...ids]))
+  } else {
+    selectedMenus.value = selectedMenus.value.filter((id) => !ids.includes(id))
+  }
+}
+function toggleGroup(node: GroupTreeNode, checked: boolean) {
+  const ids: string[] = []
+  const collect = (n: GroupTreeNode) => {
+    ids.push(n.id)
+    n.children.forEach(collect)
+  }
+  collect(node)
+  if (checked) {
+    selectedGroups.value = Array.from(new Set([...selectedGroups.value, ...ids]))
+  } else {
+    selectedGroups.value = selectedGroups.value.filter((id) => !ids.includes(id))
+  }
+}
+function isMenuChecked(id: string) {
+  return selectedMenus.value.includes(id)
+}
+function isGroupChecked(id: string) {
+  return selectedGroups.value.includes(id)
+}
 </script>
 
 <template>
@@ -113,8 +240,8 @@ function openEdit(r: { id: string; name: string; sort: number; status: number; d
             <td class="px-4 py-2">{{ r.status === 1 ? '正常' : '停用' }}</td>
             <td class="space-x-2 px-4 py-2 text-right">
               <button v-if="auth.hasPerm('system:role:update')" class="text-primary hover:underline" @click="openEdit(r)">编辑</button>
-              <button v-if="auth.hasPerm('system:role:assign')" class="text-primary hover:underline" @click="assignMenusId = r.id; selectedMenus = []">分配菜单</button>
-              <button v-if="auth.hasPerm('system:role:assign')" class="text-primary hover:underline" @click="assignGroupsId = r.id; selectedGroups = []">分配组</button>
+              <button v-if="auth.hasPerm('system:role:assign')" class="text-primary hover:underline" @click="openAssignMenus(r.id)">分配菜单</button>
+              <button v-if="auth.hasPerm('system:role:assign')" class="text-primary hover:underline" @click="openAssignGroups(r.id)">分配组</button>
               <button v-if="auth.hasPerm('system:role:delete')" class="text-destructive hover:underline" @click="deleteMut.mutate(r.id)">删除</button>
             </td>
           </tr>
@@ -171,11 +298,46 @@ function openEdit(r: { id: string; name: string; sort: number; status: number; d
     <div v-if="assignMenusId" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" @click.self="assignMenusId = null">
       <div class="w-full max-w-md space-y-3 rounded-lg bg-card p-6">
         <h2 class="text-lg font-semibold">分配菜单</h2>
+        <input
+          v-model="menuKeyword"
+          placeholder="搜索菜单名/权限码"
+          class="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+        />
+        <p class="text-xs text-muted-foreground">已选 {{ selectedMenus.length }} 项。勾选父级会连带子级，取消同理。</p>
         <div class="max-h-64 space-y-1 overflow-y-auto">
-          <label v-for="m in menusQuery.data.value ?? []" :key="m.id" class="flex items-center gap-2 text-sm">
-            <input v-model="selectedMenus" type="checkbox" :value="m.id" />
-            {{ m.name }}<span v-if="m.permission" class="text-muted-foreground">（{{ m.permission }}）</span>
-          </label>
+          <template v-for="node in menuTree" :key="node.id">
+            <label class="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                :checked="isMenuChecked(node.id)"
+                @change="toggleMenu(node, ($event.target as HTMLInputElement).checked)"
+              />
+              {{ node.name }}<span v-if="node.permission" class="text-muted-foreground">（{{ node.permission }}）</span>
+            </label>
+            <div v-if="node.children.length" class="ml-5 space-y-1 border-l pl-3">
+              <template v-for="child in node.children" :key="child.id">
+                <label class="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    :checked="isMenuChecked(child.id)"
+                    @change="toggleMenu(child, ($event.target as HTMLInputElement).checked)"
+                  />
+                  {{ child.name }}<span v-if="child.permission" class="text-muted-foreground">（{{ child.permission }}）</span>
+                </label>
+                <div v-if="child.children.length" class="ml-5 space-y-1 border-l pl-3">
+                  <label v-for="grand in child.children" :key="grand.id" class="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      :checked="isMenuChecked(grand.id)"
+                      @change="toggleMenu(grand, ($event.target as HTMLInputElement).checked)"
+                    />
+                    {{ grand.name }}<span v-if="grand.permission" class="text-muted-foreground">（{{ grand.permission }}）</span>
+                  </label>
+                </div>
+              </template>
+            </div>
+          </template>
+          <p v-if="menuTree.length === 0" class="py-4 text-center text-sm text-muted-foreground">暂无菜单</p>
         </div>
         <div class="flex justify-end gap-2 pt-2">
           <button class="h-9 rounded-md border px-4 text-sm hover:bg-accent" @click="assignMenusId = null">取消</button>
@@ -187,11 +349,46 @@ function openEdit(r: { id: string; name: string; sort: number; status: number; d
     <div v-if="assignGroupsId" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" @click.self="assignGroupsId = null">
       <div class="w-full max-w-md space-y-3 rounded-lg bg-card p-6">
         <h2 class="text-lg font-semibold">分配组（数据范围）</h2>
+        <input
+          v-model="groupKeyword"
+          placeholder="搜索组名"
+          class="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+        />
+        <p class="text-xs text-muted-foreground">已选 {{ selectedGroups.length }} 项。勾选父级会连带子级，取消同理。</p>
         <div class="max-h-64 space-y-1 overflow-y-auto">
-          <label v-for="g in groupsQuery.data.value ?? []" :key="g.id" class="flex items-center gap-2 text-sm">
-            <input v-model="selectedGroups" type="checkbox" :value="g.id" />
-            {{ g.name }}
-          </label>
+          <template v-for="node in groupTree" :key="node.id">
+            <label class="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                :checked="isGroupChecked(node.id)"
+                @change="toggleGroup(node, ($event.target as HTMLInputElement).checked)"
+              />
+              {{ node.name }}
+            </label>
+            <div v-if="node.children.length" class="ml-5 space-y-1 border-l pl-3">
+              <template v-for="child in node.children" :key="child.id">
+                <label class="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    :checked="isGroupChecked(child.id)"
+                    @change="toggleGroup(child, ($event.target as HTMLInputElement).checked)"
+                  />
+                  {{ child.name }}
+                </label>
+                <div v-if="child.children.length" class="ml-5 space-y-1 border-l pl-3">
+                  <label v-for="grand in child.children" :key="grand.id" class="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      :checked="isGroupChecked(grand.id)"
+                      @change="toggleGroup(grand, ($event.target as HTMLInputElement).checked)"
+                    />
+                    {{ grand.name }}
+                  </label>
+                </div>
+              </template>
+            </div>
+          </template>
+          <p v-if="groupTree.length === 0" class="py-4 text-center text-sm text-muted-foreground">暂无组</p>
         </div>
         <div class="flex justify-end gap-2 pt-2">
           <button class="h-9 rounded-md border px-4 text-sm hover:bg-accent" @click="assignGroupsId = null">取消</button>

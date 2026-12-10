@@ -47,6 +47,7 @@ export interface UserItem {
   lastLoginAt: string | null
   createdAt: string
   updatedAt: string
+  roleCodes?: string[]
 }
 
 export interface RoleItem {
@@ -57,6 +58,11 @@ export interface RoleItem {
   status: number
   dataScope: number
   remark: string | null
+}
+
+export interface RoleDetail extends RoleItem {
+  menuIds: string[]
+  groupIds: string[]
 }
 
 export interface MenuItem {
