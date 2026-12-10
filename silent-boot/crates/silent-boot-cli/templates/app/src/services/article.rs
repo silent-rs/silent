@@ -12,9 +12,7 @@ use crate::dto::article::{ArticleDto, ArticleQueryDto, CreateArticleDto, UpdateA
 
 pub struct ArticleService;
 
-/// 当前用户的 ID。接上认证之后换成从请求里取到的值。
-const SYSTEM_USER: &str = "system";
-
+// 审计字段里的操作人：当前登录用户的 ID，由 api 层从 `CurrentUser` 取了传进来。
 impl ArticleService {
     /// 分页查询，只返回没删除的文章。
     pub async fn page(
@@ -38,6 +36,7 @@ impl ArticleService {
     pub async fn create(
         db: &sea_orm::DatabaseConnection,
         input: &CreateArticleDto,
+        user_id: &str,
     ) -> AppResult<ArticleDto> {
         let now = chrono::Local::now().naive_local();
         let model = article::ActiveModel {
@@ -45,8 +44,8 @@ impl ArticleService {
             title: Set(input.title.clone()),
             content: Set(input.content.clone()),
             status: Set(0),
-            created_by: Set(Some(SYSTEM_USER.to_owned())),
-            updated_by: Set(Some(SYSTEM_USER.to_owned())),
+            created_by: Set(Some(user_id.to_owned())),
+            updated_by: Set(Some(user_id.to_owned())),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
@@ -61,6 +60,7 @@ impl ArticleService {
         db: &sea_orm::DatabaseConnection,
         id: &str,
         input: &UpdateArticleDto,
+        user_id: &str,
     ) -> AppResult<ArticleDto> {
         let mut model: article::ActiveModel = existing(db, id).await?.into();
         if let Some(title) = &input.title {
@@ -72,13 +72,13 @@ impl ArticleService {
         if let Some(status) = input.status {
             model.status = Set(status);
         }
-        model.updated_by = Set(Some(SYSTEM_USER.to_owned()));
+        model.updated_by = Set(Some(user_id.to_owned()));
         model.updated_at = Set(chrono::Local::now().naive_local());
         Ok(model.update(db).await?.into())
     }
 
     /// 软删除：写 `deleted_at`，不删行。
-    pub async fn remove(db: &sea_orm::DatabaseConnection, id: &str) -> AppResult<()> {
+    pub async fn remove(db: &sea_orm::DatabaseConnection, id: &str, user_id: &str) -> AppResult<()> {
         let result = article::Entity::update_many()
             .col_expr(
                 article::Column::DeletedAt,
@@ -86,7 +86,7 @@ impl ArticleService {
             )
             .col_expr(
                 article::Column::UpdatedBy,
-                Expr::value(Some(SYSTEM_USER.to_owned())),
+                Expr::value(Some(user_id.to_owned())),
             )
             .filter(article::Column::Id.eq(id))
             .filter(article::Column::DeletedAt.is_null())

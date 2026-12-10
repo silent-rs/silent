@@ -15,6 +15,9 @@ pub use validator::Validate;
 pub use {scru128, sea_orm, serde_json, validator};
 
 pub use crate::app::{App, AppBuilder, AppState, BootError, BootResult};
+/// 认证与 RBAC（`auth` feature）：handler 里取 `CurrentUser`、调 `require` 鉴权。
+#[cfg(feature = "auth")]
+pub use crate::auth::{AuthService, CurrentUser};
 pub use crate::config::AppConfig;
 pub use crate::db::DbRegistry;
 pub use crate::web::pagination::paginate;

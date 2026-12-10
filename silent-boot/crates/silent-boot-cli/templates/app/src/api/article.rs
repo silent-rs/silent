@@ -19,12 +19,14 @@ pub fn route() -> Route {
     responses((status = 200, body = Envelope<PageResult<ArticleDto>>))
 )]
 async fn page(
-    (State(app), page, ValidatedQuery(query)): (
+    (State(app), page, ValidatedQuery(query), user): (
         State<AppState>,
         Page,
         ValidatedQuery<ArticleQueryDto>,
+        CurrentUser,
     ),
 ) -> Result<Envelope<PageResult<ArticleDto>>> {
+    user.require("article:list")?;
     Ok(Envelope::ok(
         ArticleService::page(app.db.db(), &page.0, &query).await?,
     ))
@@ -40,10 +42,15 @@ async fn page(
     )
 )]
 async fn create(
-    (State(app), ValidatedJson(input)): (State<AppState>, ValidatedJson<CreateArticleDto>),
+    (State(app), ValidatedJson(input), user): (
+        State<AppState>,
+        ValidatedJson<CreateArticleDto>,
+        CurrentUser,
+    ),
 ) -> Result<Created<ArticleDto>> {
+    user.require("article:create")?;
     Ok(Created(Envelope::created(
-        ArticleService::create(app.db.db(), &input).await?,
+        ArticleService::create(app.db.db(), &input, &user.user_id).await?,
     )))
 }
 
@@ -54,8 +61,9 @@ async fn create(
     responses((status = 200, body = Envelope<ArticleDto>), (status = 404))
 )]
 async fn detail(
-    (State(app), Path(id)): (State<AppState>, Path<String>),
+    (State(app), Path(id), user): (State<AppState>, Path<String>, CurrentUser),
 ) -> Result<Envelope<ArticleDto>> {
+    user.require("article:list")?;
     Ok(Envelope::ok(ArticleService::get(app.db.db(), &id).await?))
 }
 
@@ -67,14 +75,16 @@ async fn detail(
     responses((status = 200, body = Envelope<ArticleDto>), (status = 404), (status = 422))
 )]
 async fn update(
-    (State(app), Path(id), ValidatedJson(input)): (
+    (State(app), Path(id), ValidatedJson(input), user): (
         State<AppState>,
         Path<String>,
         ValidatedJson<UpdateArticleDto>,
+        CurrentUser,
     ),
 ) -> Result<Envelope<ArticleDto>> {
+    user.require("article:update")?;
     Ok(Envelope::ok(
-        ArticleService::update(app.db.db(), &id, &input).await?,
+        ArticleService::update(app.db.db(), &id, &input, &user.user_id).await?,
     ))
 }
 
@@ -85,8 +95,9 @@ async fn update(
     responses((status = 200, description = "已删除，data 为 null"), (status = 404))
 )]
 async fn remove(
-    (State(app), Path(id)): (State<AppState>, Path<String>),
+    (State(app), Path(id), user): (State<AppState>, Path<String>, CurrentUser),
 ) -> Result<Envelope<serde_json::Value>> {
-    ArticleService::remove(app.db.db(), &id).await?;
+    user.require("article:delete")?;
+    ArticleService::remove(app.db.db(), &id, &user.user_id).await?;
     Ok(Envelope::ok(serde_json::Value::Null))
 }

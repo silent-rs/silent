@@ -53,7 +53,7 @@ async fn v15_framework_and_app_migrators_share_one_database() {
         .expect("status");
     assert_eq!(before[0].scope, "framework");
     assert_eq!(before[0].applied, Vec::<String>::new());
-    assert_eq!(before[0].pending.len(), 1);
+    assert_eq!(before[0].pending.len(), 2);
     assert_eq!(before[1].scope, "app");
     assert_eq!(before[1].pending.len(), 2);
     assert!(!table_exists(&db, "seaql_migrations").await);
@@ -62,7 +62,7 @@ async fn v15_framework_and_app_migrators_share_one_database() {
         .up(&db, &FrameworkMigrator, &AppMigrator, None)
         .await
         .expect("migrate up");
-    assert_eq!(report.framework.applied.len(), 1);
+    assert_eq!(report.framework.applied.len(), 2);
     assert_eq!(report.app.applied.len(), 2);
 
     for table in [
@@ -100,7 +100,10 @@ async fn v15_framework_and_app_migrators_share_one_database() {
     assert!(after.iter().all(|group| group.pending.is_empty()));
     assert_eq!(
         after[0].applied,
-        vec!["m20261125_000001_create_sb_migration_log"]
+        vec![
+            "m20261125_000001_create_sb_migration_log",
+            "m20261126_000001_create_sys_tables"
+        ]
     );
     assert_eq!(
         after[1].applied,
@@ -170,7 +173,7 @@ async fn v6_lock_lets_only_one_runner_apply_migrations() {
         report_b.expect("runner b").applied_total(),
     ];
     applied.sort();
-    assert_eq!(applied, [0, 3]);
+    assert_eq!(applied, [0, 4]);
     assert_eq!(article_rows(&db_a).await, 2);
 }
 
@@ -384,7 +387,7 @@ async fn down_reverts_the_last_applied_app_migrations_and_never_touches_the_fram
     );
     assert_eq!(
         scalar(&db, "SELECT COUNT(*) AS c FROM sb_migrations").await,
-        1
+        2
     );
 
     // 回退之后 `migrate up` 会重新执行；只回退一条时另一条留着。

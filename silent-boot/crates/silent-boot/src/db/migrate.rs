@@ -18,10 +18,53 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use async_trait::async_trait;
+use sea_orm::DbBackend;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait as _};
 pub use sea_orm_migration::prelude::*;
 
 use super::lock::{self, LockOptions};
+
+/// 给列加中文注释（数据管理的展示名来源）。
+///
+/// 三种数据库的落库方式不同，这里统一处理：
+/// - MySQL：`ColumnDef::comment()` 生成 `COMMENT '...'`，真实存进数据库；
+/// - SQLite / PostgreSQL：没有列内联注释语法，写成 `-- 注释` 追加在列定义末尾，
+///   存进建表 SQL 文本（`sqlite_master.sql`），读取时由数据管理解析回来。
+///
+/// 两个都写会在 MySQL 上生成 `... -- 注释 COMMENT '...'`，`--` 把后面的内容注释掉导致语法错误，
+/// 所以必须按后端二选一。迁移里这样用：
+///
+/// ```ignore
+/// .col(commented_column(manager, ColumnDef::new(Article::Title).string().not_null(), "标题"))
+/// ```
+pub fn commented_column(manager: &SchemaManager, def: &mut ColumnDef, label: &str) -> ColumnDef {
+    match manager.get_database_backend() {
+        DbBackend::MySql => {
+            def.comment(label);
+        }
+        _ => {
+            // extra 带换行：-- 注释只作用于当前行，否则会把后面的逗号和右括号一起注释掉。
+            def.extra(format!("-- {label}\n"));
+        }
+    }
+    def.to_owned()
+}
+
+/// 给表加中文注释（数据管理的展示名来源）。写法与 [`commented_column`] 对应：
+/// MySQL 用表级 `COMMENT`，SQLite/PostgreSQL 写成建表语句前的 `-- 注释` 行。
+pub fn commented_table(
+    manager: &SchemaManager,
+    mut stmt: TableCreateStatement,
+    label: &str,
+) -> TableCreateStatement {
+    match manager.get_database_backend() {
+        DbBackend::MySql => {
+            stmt.comment(label);
+            stmt
+        }
+        _ => stmt,
+    }
+}
 
 /// 迁移执行器用的锁名，见 [`crate::db::lock`]。
 const LOCK_NAME: &str = "migrate";
@@ -32,9 +75,10 @@ pub struct FrameworkMigrator;
 
 impl MigratorTrait for FrameworkMigrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(
-            framework::m20261125_000001_create_sb_migration_log::Migration,
-        )]
+        vec![
+            Box::new(framework::m20261125_000001_create_sb_migration_log::Migration),
+            Box::new(framework::m20261126_000001_create_sys_tables::Migration),
+        ]
     }
 
     fn migration_table_name() -> DynIden {

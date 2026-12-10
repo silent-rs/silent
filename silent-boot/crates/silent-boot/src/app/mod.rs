@@ -91,12 +91,19 @@ pub struct AppState {
     pub started_at: NaiveDateTime,
     migrators: Arc<Migrators>,
     dev_reload_script: Option<String>,
+    #[cfg(feature = "auth")]
+    auth_service: Option<Arc<crate::auth::AuthService>>,
 }
 
 impl AppState {
     /// 两组迁移器：`migrate` 子命令和就绪检查用。
     pub fn migrators(&self) -> &Migrators {
         &self.migrators
+    }
+    /// 认证服务。启用 auth 时有值，没启用时是 `None`。
+    #[cfg(feature = "auth")]
+    pub fn auth_service(&self) -> Option<&Arc<crate::auth::AuthService>> {
+        self.auth_service.as_ref()
     }
 }
 
@@ -301,6 +308,34 @@ impl AppBuilder {
             migrators.framework.clone(),
             migrators.app.clone(),
         ));
+        // 认证：启用时建服务、引导管理员、挂中间件和 /api/auth 路由。
+        // 没启用 auth feature 时整段不编译；启用了 feature 但配置关着时也不挂，保持 M1 行为。
+        #[cfg(feature = "auth")]
+        let auth_service = if config.auth.enabled {
+            let service = Arc::new(crate::auth::AuthService::new(
+                db.db().clone(),
+                &config.auth,
+                &config.rbac,
+            ));
+            if let Err(e) = service.bootstrap_admin().await {
+                tracing::error!(error = %e, "引导默认管理员失败");
+            }
+            Some(service)
+        } else {
+            None
+        };
+        #[cfg(feature = "oidc")]
+        let oidc_client = if config.auth.enabled && config.auth.oidc.enabled {
+            match crate::auth::OidcClient::new(&config.auth.oidc) {
+                Ok(client) => Some(Arc::new(client)),
+                Err(e) => {
+                    tracing::error!(error = %e, "OIDC 客户端初始化失败");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let state = AppState {
             env: config.app.env,
             config: Arc::new(config.clone()),
@@ -308,6 +343,8 @@ impl AppBuilder {
             started_at: chrono::Local::now().naive_local(),
             migrators: Arc::new(migrators),
             dev_reload_script: dev_reload_script(),
+            #[cfg(feature = "auth")]
+            auth_service: auth_service.clone(),
         };
         let router = assemble(
             &config,
@@ -316,8 +353,24 @@ impl AppBuilder {
             assets,
             routes,
             state.dev_reload_script.clone(),
+            #[cfg(feature = "auth")]
+            auth_service.clone(),
+            #[cfg(feature = "oidc")]
+            oidc_client.clone(),
         );
         let router = router.with_state(state.clone()).with_state(readiness);
+        #[cfg(feature = "auth")]
+        let router = if let Some(service) = &auth_service {
+            router.with_state(service.clone())
+        } else {
+            router
+        };
+        #[cfg(feature = "oidc")]
+        let router = if let Some(client) = &oidc_client {
+            router.with_state(client.clone())
+        } else {
+            router
+        };
         Ok(App {
             config: state.config.clone(),
             state,
@@ -333,6 +386,8 @@ fn assemble(
     assets: Option<Arc<dyn AssetSource>>,
     extra: Vec<Route>,
     dev_reload_script: Option<String>,
+    #[cfg(feature = "auth")] auth_service: Option<Arc<crate::auth::AuthService>>,
+    #[cfg(feature = "oidc")] oidc_client: Option<Arc<crate::auth::OidcClient>>,
 ) -> Route {
     let mut root = Route::new_root().hook(TraceId).hook(Logger::new());
     if !config.cors.allowed_origins.is_empty() {
@@ -344,6 +399,33 @@ fn assemble(
         .hook(Timeout::new(Duration::from(config.server.request_timeout)));
     #[cfg(feature = "compression")]
     let root = root.hook(silent::middlewares::Compression::default());
+    // Session 中间件挂在最前面（hook_first）：Auth 中间件要读 Session 里的登录态，
+    // 必须在它之前执行。Session 加载失败走 Silent 默认响应（500 级别），可接受。
+    #[cfg(feature = "auth")]
+    let mut root = root;
+    #[cfg(feature = "auth")]
+    if auth_service.is_some() {
+        // 顺序：CookieMiddleware（填充 CookieJar）→ SessionMiddleware → Auth。
+        // 两者都用 hook_first，后调用的在前，所以先挂 Session 再挂 Cookie。
+        // 服务端建路由树时也会自动挂 Cookie，但显式挂上后 TestClient 里也能测 Session。
+        // Session 存储用签名 Cookie（数据在 Cookie 里、HMAC 签名防篡改）：
+        // 中间件验签通过直接信任 user_id，不查令牌表，和 JWT 路径统一。
+        let secret = config.auth.session_secret();
+        if config.auth.session_secret.is_empty() && config.auth.jwt.secret.is_empty() {
+            tracing::warn!(
+                "未配置 auth.session_secret（也未启用 JWT），Session 签名密钥随机生成，重启后登录态失效"
+            );
+        }
+        root.set_session_store(crate::auth::session::SignedCookieStore::new(secret));
+        root.check_cookie();
+    }
+    // 认证中间件在错误处理里面：401 响应自己就是包络，不需要再过 ErrorHandler。
+    #[cfg(feature = "auth")]
+    let root = if let Some(service) = &auth_service {
+        root.hook(crate::auth::Auth::new(service.clone(), config))
+    } else {
+        root
+    };
 
     // 这些前缀不归前端管：没找到文件就 404，不回退到 index.html。文档关掉时路径照样留着。
     let reserved: Vec<String> = ["api"]
@@ -353,6 +435,26 @@ fn assemble(
         .collect();
 
     let mut nodes = health::routes();
+    #[cfg(feature = "auth")]
+    if let Some(service) = &auth_service {
+        nodes.push(crate::auth::http::routes(service.clone()));
+        nodes.push(crate::auth::admin::routes(service.clone()));
+    }
+    #[cfg(feature = "data-admin")]
+    if let Some(service) = &auth_service {
+        let data_admin = Arc::new(crate::data_admin::DataAdminService::new(
+            service.db_connection(),
+            config.database.url.clone(),
+        ));
+        nodes.push(crate::data_admin::routes(data_admin));
+    }
+    #[cfg(feature = "oidc")]
+    if let (Some(client), Some(service)) = (&oidc_client, &auth_service) {
+        nodes.push(crate::auth::oidc_http::routes(
+            client.clone(),
+            service.clone(),
+        ));
+    }
     #[cfg(feature = "openapi")]
     if config.openapi.is_enabled(config.app.env)
         && let Some(doc) = openapi
