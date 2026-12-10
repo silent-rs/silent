@@ -86,8 +86,8 @@ jobs:
         uses: taiki-e/install-action@nextest
       - name: Generate the example app with `silent-boot new`
         run: |
-          mkdir -p silent-boot/examples
-          cd silent-boot/examples
+          mkdir -p examples
+          cd examples
           cargo run -q -p silent-boot-cli -- new demo --path-framework ../crates/silent-boot --path-silent ../../silent
       - name: Lint the example
         run: cargo clippy --manifest-path examples/demo/Cargo.toml --all-targets -- -D warnings
