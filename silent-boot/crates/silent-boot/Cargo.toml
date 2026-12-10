@@ -25,6 +25,9 @@ cli = ["dep:clap"]
 auth = ["silent/security", "silent/session", "dep:sha2", "dep:getrandom", "dep:saysion"]
 # OIDC client：授权码流程 + PKCE，回调后签发本站令牌。
 oidc = ["auth", "dep:openidconnect"]
+# JWT 访问令牌：access token 改签 JWT（HS256），refresh 仍用不透明令牌存库轮换。
+# 适合 App 等没有 Cookie 的客户端：Bearer JWT 本地验签，不查库。
+jwt = ["auth", "dep:jsonwebtoken"]
 # 通用数据管理：按库结构动态增删改查业务表（/api/data/*）。需要登录鉴权，故依赖 auth；
 # 表结构发现复用 codegen 的 sea-schema 发现逻辑。
 data-admin = ["auth", "codegen"]
@@ -58,6 +61,7 @@ clap = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 openidconnect = { workspace = true, optional = true }
+jsonwebtoken = { workspace = true, optional = true }
 saysion = { version = "0.1", optional = true }
 sea-orm-codegen = { workspace = true, optional = true }
 sea-schema = { workspace = true, optional = true }

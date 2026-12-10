@@ -220,13 +220,20 @@ impl AuthService {
             .iter()
             .filter_map(|text| parse_ip_or_cidr(text))
             .collect();
+        let tokens = TokenService::new(
+            db.clone(),
+            auth.access_ttl.0,
+            auth.refresh_ttl.0,
+            rbac.token_cache_ttl.0,
+        );
+        #[cfg(feature = "jwt")]
+        let tokens = if auth.jwt.enabled {
+            tokens.with_jwt(auth.jwt.clone())
+        } else {
+            tokens
+        };
         Self {
-            tokens: TokenService::new(
-                db.clone(),
-                auth.access_ttl.0,
-                auth.refresh_ttl.0,
-                rbac.token_cache_ttl.0,
-            ),
+            tokens,
             db,
             auth: auth.clone(),
             rbac: rbac.clone(),

@@ -16,7 +16,9 @@ use silent_boot::auth::CurrentUser;
 use silent_boot::auth::entity::{
     sys_group, sys_menu, sys_role, sys_role_menu, sys_user, sys_user_role,
 };
-use silent_boot::config::{AppConfig, AuthConfig, AutoApply, DatabaseConfig, MigrateConfig};
+use silent_boot::config::{
+    AppConfig, AuthConfig, AutoApply, DatabaseConfig, JwtConfig, MigrateConfig,
+};
 use silent_boot::prelude::*;
 
 /// 需要 `article:delete` 权限的接口：测 401/403。
@@ -1149,4 +1151,84 @@ async fn data_scope_4_expands_group_subtree_in_snapshot() {
     assert!(filter.contains(&fe), "应包含子组: {filter:?}");
     assert!(!filter.contains(&hq), "不应包含父组: {filter:?}");
     assert!(!filter.contains(&mkt), "不应包含兄弟组: {filter:?}");
+}
+
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn jwt_access_token_verifies_and_revocation_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.auth.jwt = JwtConfig {
+        enabled: true,
+        secret: "test-jwt-secret-at-least-32-bytes-long".to_owned(),
+        issuer: "silent-boot-test".to_owned(),
+        audience: "test-app".to_owned(),
+    };
+    let app = App::with_config(cfg)
+        .route(routes())
+        .build()
+        .await
+        .expect("build app");
+    create_role_with_perm(&app, "admin", "*:*:*").await;
+    create_user(&app, "jwtuser", "jwt-pass-123", Some("admin")).await;
+    let (_, body) = login(&app, "jwtuser", "jwt-pass-123").await;
+    let token = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    // JWT 形态：三段 base64url。
+    let parts: Vec<&str> = token.split('.').collect();
+    assert_eq!(parts.len(), 3, "JWT 应有三段: {token}");
+    // Bearer 访问受保护接口。
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    // 篡改签名应被拒。
+    let tampered = format!(
+        "{}.{}.{}",
+        parts[0], parts[1], "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    );
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {tampered}"))
+        .send(app.router())
+        .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        res.text().await
+    );
+    // 强制下线后 JWT 立即失效（查库确认未撤销）。
+    create_user(&app, "root2", "root2-pass-123", Some("admin")).await;
+    let (_, body) = login(&app, "root2", "root2-pass-123").await;
+    let root_token = body["data"]["accessToken"]
+        .as_str()
+        .expect("root access")
+        .to_owned();
+    let jwt_user_id = {
+        let db = app.state().db.db();
+        sys_user::Entity::find()
+            .filter(sys_user::Column::Username.eq("jwtuser".to_owned()))
+            .one(db)
+            .await
+            .expect("find user")
+            .expect("user exists")
+            .id
+    };
+    let res = TestClient::post(&format!("/api/system/user/{jwt_user_id}/force-logout"))
+        .header("authorization", format!("Bearer {root_token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::UNAUTHORIZED,
+        "强制下线后 JWT 应失效"
+    );
 }

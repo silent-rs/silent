@@ -295,6 +295,8 @@ pub struct AuthConfig {
     pub bootstrap_username: String,
     /// `[auth.oidc]`：OIDC client。需要 `oidc` feature。
     pub oidc: OidcConfig,
+    /// `[auth.jwt]`：JWT 访问令牌。需要 `jwt` feature。
+    pub jwt: JwtConfig,
 }
 impl Default for AuthConfig {
     fn default() -> Self {
@@ -314,6 +316,7 @@ impl Default for AuthConfig {
             bootstrap_admin: true,
             bootstrap_username: "admin".to_owned(),
             oidc: OidcConfig::default(),
+            jwt: JwtConfig::default(),
         }
     }
 }
@@ -375,7 +378,8 @@ impl AuthConfig {
                 "auth.bootstrap_username 不能为空".to_owned(),
             ));
         }
-        self.oidc.validate()
+        self.oidc.validate()?;
+        self.jwt.validate()
     }
 }
 
@@ -456,6 +460,41 @@ impl OidcConfig {
         if self.scopes.iter().all(|scope| scope != "openid") {
             return Err(ConfigError::Invalid(
                 "auth.oidc.scopes 必须包含 openid".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+/// `[auth.jwt]`：JWT 访问令牌（`jwt` feature）。启用后 access token 改签 JWT，
+/// refresh 仍用不透明令牌存库轮换。适合 App 等没有 Cookie 的客户端：
+/// Bearer JWT 本地验签，不查库；代价是登出/强制下线后 JWT 在 TTL 内仍有效，
+/// 需要立即失效时缩短 `access_ttl`，或靠 refresh 撤销后无法续期兜底。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JwtConfig {
+    /// 是否启用 JWT 访问令牌。默认 `false`（不透明令牌）。
+    pub enabled: bool,
+    /// 签名密钥（HS256）。建议只通过环境变量 `APP__AUTH__JWT__SECRET` 注入，不要写进仓库。
+    pub secret: String,
+    /// JWT 的 `iss` 声明。不写时用应用名。
+    pub issuer: String,
+    /// JWT 的 `aud` 声明。不写时不校验受众。
+    pub audience: String,
+}
+impl JwtConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.secret.is_empty() {
+            return Err(ConfigError::Invalid(
+                "auth.jwt.secret 不能为空（auth.jwt.enabled = true 时必填，建议用环境变量 APP__AUTH__JWT__SECRET 注入）"
+                    .to_owned(),
+            ));
+        }
+        if self.secret.len() < 32 {
+            return Err(ConfigError::Invalid(
+                "auth.jwt.secret 至少 32 字节（HS256 密钥强度要求）".to_owned(),
             ));
         }
         Ok(())

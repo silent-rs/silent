@@ -56,6 +56,9 @@ pub struct TokenService {
     refresh_ttl: Duration,
     cache_ttl: Duration,
     cache: Arc<RwLock<HashMap<String, CacheEntry>>>,
+    /// JWT 配置（`jwt` feature 且启用时才有）。access token 签发为 JWT 时用。
+    #[cfg(feature = "jwt")]
+    jwt: Option<crate::config::JwtConfig>,
 }
 
 #[derive(Clone)]
@@ -80,7 +83,17 @@ impl TokenService {
             refresh_ttl,
             cache_ttl,
             cache: Arc::new(RwLock::new(HashMap::new())),
+            #[cfg(feature = "jwt")]
+            jwt: None,
         }
+    }
+
+    /// 启用 JWT 访问令牌（`jwt` feature）。启用后 access token 签发为 JWT，
+    /// 校验时先本地验签再查库确认未撤销。
+    #[cfg(feature = "jwt")]
+    pub fn with_jwt(mut self, jwt: crate::config::JwtConfig) -> Self {
+        self.jwt = Some(jwt);
+        self
     }
 
     /// 给某个用户签发一对新令牌。`ip`/`ua` 记进令牌行，方便在线用户页展示和审计。
@@ -95,23 +108,47 @@ impl TokenService {
             now + chrono::Duration::from_std(self.access_ttl).map_err(AppError::internal)?;
         let refresh_expires_at =
             now + chrono::Duration::from_std(self.refresh_ttl).map_err(AppError::internal)?;
-        let access_token = random_token();
         let refresh_token = random_token();
-        self.insert(
-            user_id,
-            KIND_ACCESS,
-            &access_token,
-            access_expires_at,
-            now,
-            ip,
-            user_agent,
-        )
-        .await?;
         self.insert(
             user_id,
             KIND_REFRESH,
             &refresh_token,
             refresh_expires_at,
+            now,
+            ip,
+            user_agent,
+        )
+        .await?;
+        // access token：启用 JWT 时签 JWT（jti 用令牌行 ID），同时写一行记录供在线用户页和撤销审计；
+        // 没启用时是不透明令牌，行为不变。
+        #[cfg(feature = "jwt")]
+        if let Some(jwt) = &self.jwt {
+            let token_id = scru128::new_string();
+            let access_token = self.sign_jwt(jwt, user_id, &token_id, access_expires_at, now)?;
+            self.insert_with_id(
+                &token_id,
+                user_id,
+                KIND_ACCESS,
+                &access_token,
+                access_expires_at,
+                now,
+                ip,
+                user_agent,
+            )
+            .await?;
+            return Ok(TokenPair {
+                access_token,
+                refresh_token,
+                access_expires_at,
+                refresh_expires_at,
+            });
+        }
+        let access_token = random_token();
+        self.insert(
+            user_id,
+            KIND_ACCESS,
+            &access_token,
+            access_expires_at,
             now,
             ip,
             user_agent,
@@ -136,8 +173,33 @@ impl TokenService {
         ip: Option<&str>,
         user_agent: Option<&str>,
     ) -> AppResult<()> {
+        self.insert_with_id(
+            &scru128::new_string(),
+            user_id,
+            kind,
+            plain,
+            expires_at,
+            now,
+            ip,
+            user_agent,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // 参数是令牌行的一列，拆结构体反而绕
+    async fn insert_with_id(
+        &self,
+        id: &str,
+        user_id: &str,
+        kind: &str,
+        plain: &str,
+        expires_at: NaiveDateTime,
+        now: NaiveDateTime,
+        ip: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> AppResult<()> {
         sys_user_token::ActiveModel {
-            id: Set(scru128::new_string()),
+            id: Set(id.to_owned()),
             token_hash: Set(hash_token(plain)),
             user_id: Set(user_id.to_owned()),
             kind: Set(kind.to_owned()),
@@ -152,12 +214,90 @@ impl TokenService {
         Ok(())
     }
 
+    /// 签发 JWT access token（HS256）。claims：sub=user_id、jti=令牌行 ID、iss、aud、iat、exp。
+    #[cfg(feature = "jwt")]
+    fn sign_jwt(
+        &self,
+        jwt: &crate::config::JwtConfig,
+        user_id: &str,
+        token_id: &str,
+        expires_at: NaiveDateTime,
+        now: NaiveDateTime,
+    ) -> AppResult<String> {
+        #[derive(serde::Serialize)]
+        struct Claims {
+            sub: String,
+            jti: String,
+            iss: String,
+            #[serde(skip_serializing_if = "String::is_empty")]
+            aud: String,
+            iat: i64,
+            exp: i64,
+        }
+        let to_unix = |t: NaiveDateTime| t.and_utc().timestamp();
+        let claims = Claims {
+            sub: user_id.to_owned(),
+            jti: token_id.to_owned(),
+            iss: if jwt.issuer.is_empty() {
+                "silent-boot".to_owned()
+            } else {
+                jwt.issuer.clone()
+            },
+            aud: jwt.audience.clone(),
+            iat: to_unix(now),
+            exp: to_unix(expires_at),
+        };
+        let key = jsonwebtoken::EncodingKey::from_secret(jwt.secret.as_bytes());
+        jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key)
+            .map_err(|e| AppError::internal(anyhow::anyhow!("签发 JWT 失败：{e}")))
+    }
+
+    /// 本地验签 JWT（不查库）。验签通过返回 (user_id, token_id)；不是 JWT 或验签失败返回 None。
+    /// 调用方仍需查库确认未撤销（保证强制下线立即生效）。
+    #[cfg(feature = "jwt")]
+    fn verify_jwt(&self, plain: &str) -> Option<(String, String)> {
+        let jwt = self.jwt.as_ref()?;
+        #[derive(serde::Deserialize)]
+        struct Claims {
+            sub: String,
+            jti: String,
+        }
+        let key = jsonwebtoken::DecodingKey::from_secret(jwt.secret.as_bytes());
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+        validation.validate_exp = true;
+        validation.validate_aud = !jwt.audience.is_empty();
+        if !jwt.audience.is_empty() {
+            validation.set_audience(&[jwt.audience.as_str()]);
+        }
+        if !jwt.issuer.is_empty() {
+            validation.set_issuer(&[jwt.issuer.as_str()]);
+        }
+        let data = jsonwebtoken::decode::<Claims>(plain, &key, &validation).ok()?;
+        Some((data.claims.sub, data.claims.jti))
+    }
+
     /// 校验令牌。`kind` 不对、已撤销、已过期都返回 `None`（调用方统一回 401，不区分原因，
     /// 避免给攻击者提供探测信息）。
     ///
     /// access 令牌校验通过时滑动续期：把过期时间推到 `now + access_ttl`。
     /// 缓存命中时不查库、也不续期——续期只在回源时做，缓存 TTL（默认 30 秒）远小于 access TTL。
     pub async fn verify(&self, plain: &str, kind: &str) -> AppResult<Option<TokenInfo>> {
+        // JWT access token：先本地验签拿到 user_id，再查库确认未撤销（强制下线立即生效）。
+        #[cfg(feature = "jwt")]
+        if kind == KIND_ACCESS
+            && let Some((user_id, token_id)) = self.verify_jwt(plain)
+        {
+            let row = sys_user_token::Entity::find_by_id(token_id)
+                .filter(sys_user_token::Column::RevokedAt.is_null())
+                .one(&self.db)
+                .await?;
+            return Ok(row.map(|r| TokenInfo {
+                token_id: r.id,
+                user_id,
+                kind: r.kind,
+                expires_at: r.expires_at,
+            }));
+        }
         let hash = hash_token(plain);
         if let Some(info) = self.cached(&hash, kind).await {
             return Ok(Some(info));
