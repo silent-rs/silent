@@ -20,7 +20,7 @@ compression = ["silent/compression"]
 # Swagger UI 和 openapi.json，基于 silent-openapi。
 openapi = ["dep:silent-openapi", "dep:utoipa"]
 # 命令行解析和 `migrate` 子命令。生产镜像里的迁移 Job 也要用它，所以默认开启。
-cli = ["dep:clap"]
+cli = ["dep:clap", "dep:libc"]
 # 认证与 RBAC：argon2 密码、Cookie 支持、令牌哈希存储。系统表由框架迁移创建（见 docs/design.md §7）。
 auth = ["silent/security", "silent/session", "dep:sha2", "dep:getrandom", "dep:saysion", "dep:postcard"]
 # OIDC client：授权码流程 + PKCE，回调后签发本站令牌。
@@ -46,7 +46,7 @@ mime_guess.workspace = true
 silent-openapi = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 sea-orm-migration.workspace = true
-tokio = { workspace = true, features = ["net", "sync"] }
+tokio = { workspace = true, features = ["net", "sync", "process", "signal"] }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
@@ -58,6 +58,7 @@ thiserror.workspace = true
 anyhow.workspace = true
 toml.workspace = true
 clap = { workspace = true, optional = true }
+libc = { version = "0.2", optional = true }
 sha2 = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 openidconnect = { workspace = true, optional = true }
@@ -86,4 +87,4 @@ name = "sb-sample"
 path = "src/bin/sb_sample.rs"
 required-features = ["cli"]
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "warn"

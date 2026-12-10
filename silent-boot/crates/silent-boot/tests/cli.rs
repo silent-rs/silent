@@ -317,3 +317,46 @@ fn check_errors_when_not_in_an_app_directory() {
     let err = check(root.path()).expect_err("no app dirs");
     assert!(matches!(err, CheckError::NoAppRoot { .. }), "{err:?}");
 }
+
+#[test]
+fn start_and_stop_are_parsed() {
+    let cli = parse_from(["app", "start", "--daemon"])
+        .unwrap()
+        .expect("cli");
+    assert!(matches!(cli.command, CliCommand::Start { daemon: true }));
+    let cli = parse_from(["app", "start"]).unwrap().expect("cli");
+    assert!(matches!(cli.command, CliCommand::Start { daemon: false }));
+    let cli = parse_from(["app", "stop"]).unwrap().expect("cli");
+    assert!(matches!(cli.command, CliCommand::Stop));
+}
+
+#[test]
+fn daemon_pid_file_roundtrip_and_errors() {
+    use silent_boot::cli::daemon::{self, DaemonError};
+
+    let root = tempfile::tempdir().expect("temp dir");
+    // 没有 pid 文件：None。
+    assert_eq!(daemon::read_pid(root.path()).unwrap(), None);
+    // 写了能读回。
+    daemon::write_pid(root.path(), 4242).unwrap();
+    assert_eq!(daemon::read_pid(root.path()).unwrap(), Some(4242));
+    // 内容不是数字：报错。
+    fs::write(daemon::pid_path(root.path()), "abc\n").unwrap();
+    assert!(matches!(
+        daemon::read_pid(root.path()),
+        Err(DaemonError::BadPidFile { .. })
+    ));
+    // stop 时没在运行：报错。
+    fs::remove_file(daemon::pid_path(root.path())).unwrap();
+    assert!(matches!(
+        daemon::stop_daemon(root.path(), std::time::Duration::from_millis(10)),
+        Err(DaemonError::NotRunning { .. })
+    ));
+    // start 时已在运行（用当前进程 pid 假装）：报错。
+    daemon::write_pid(root.path(), std::process::id()).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    assert!(matches!(
+        daemon::start_daemon(root.path(), &exe, &[]),
+        Err(DaemonError::AlreadyRunning { .. })
+    ));
+}
