@@ -228,3 +228,80 @@ fn v5_migrate_generate_table_writes_a_create_table_migration() {
         Err(GenerateError::AlreadyExists(_))
     ));
 }
+
+#[test]
+fn check_reports_layer_violations_and_missing_require() {
+    use silent_boot::cli::check::check;
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let write = |rel: &str, body: &str| {
+        let path = root.path().join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, body).expect("write");
+    };
+    // dto 里出现 ActiveModel。
+    write(
+        "src/dto/article.rs",
+        "pub struct ArticleDto;\n// ActiveModel 只在注释里，不算\n",
+    );
+    write(
+        "src/dto/bad.rs",
+        "use sea_orm::ActiveModelTrait;\npub struct Bad;\n",
+    );
+    // service 里出现 HTTP 类型。
+    write(
+        "src/services/article.rs",
+        "pub fn f(req: silent::Request) {}\n",
+    );
+    // api 里直接用 Entity::，且 handler 没有 require。
+    write(
+        "src/api/article.rs",
+        "async fn page() { let _ = article::Entity::find(); }\n         async fn create(user: CurrentUser) { user.require(\"article:create\")?; }\n",
+    );
+    // 带 no-permission 标记的文件跳过 require 检查。
+    write(
+        "src/api/public.rs",
+        "// silent-boot: no-permission\nasync fn login() {}\n",
+    );
+
+    let report = check(root.path()).expect("check");
+    let codes: Vec<(&str, usize)> = report
+        .findings
+        .iter()
+        .map(|f| (f.code, f.line))
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            ("api-entity", 1),
+            ("missing-require", 1),
+            ("dto-active-model", 1),
+            ("service-http", 1),
+        ],
+        "{:?}",
+        report.findings
+    );
+    assert_eq!(report.checked, 5);
+}
+
+#[test]
+fn check_passes_on_clean_tree() {
+    use silent_boot::cli::check::check;
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let write = |rel: &str, body: &str| {
+        let path = root.path().join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, body).expect("write");
+    };
+    write("src/dto/article.rs", "pub struct ArticleDto;\n");
+    write("src/services/article.rs", "pub fn f() {}\n");
+    write(
+        "src/api/article.rs",
+        "async fn page(user: CurrentUser) { user.require(\"article:list\")?; }\n",
+    );
+
+    let report = check(root.path()).expect("check");
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.checked, 3);
+}

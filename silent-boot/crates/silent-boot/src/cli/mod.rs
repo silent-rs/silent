@@ -7,6 +7,7 @@
 //! 帮助信息、版本号和用法错误会打印到终端并退出进程；第一个参数不是框架认识的子命令时，
 //! [`parse_from`] 返回 `None`，由应用启动服务。
 
+pub mod check;
 pub mod healthcheck;
 pub mod lint;
 pub mod migrate;
@@ -38,6 +39,7 @@ pub const DATABASE_URL_ENV: &str = "SB_DATABASE_URL";
 ///
 /// 启用了 `codegen` feature 时还包括 `generate`，见 [`is_top_level`]。
 const TOP_LEVEL: &[&str] = &[
+    "check",
     "migrate",
     "healthcheck",
     "help",
@@ -72,6 +74,9 @@ pub struct Cli {
 /// 顶层子命令。
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// 分层规范与权限声明机检：dto 不碰 ActiveModel、service 不感知 HTTP、
+    /// api 不直接查库、业务 handler 必须声明权限。有问题时退出码是 1，可以直接放进 CI。
+    Check,
     /// 执行迁移、查看状态。
     Migrate {
         /// 迁移相关的动作。
@@ -350,6 +355,16 @@ pub async fn dispatch<W: io::Write>(
     out: &mut W,
 ) -> Result<(), CommandError> {
     match cli.command {
+        Command::Check => {
+            let report = check::check(&ctx.root)?;
+            report.write_to(out)?;
+            if !report.findings.is_empty() {
+                return Err(CommandError::Failed(format!(
+                    "check 发现 {} 个问题",
+                    report.findings.len()
+                )));
+            }
+        }
         Command::Migrate { action } => match action {
             Migrate::Generate { name, table } => {
                 let created = match (name, table) {
@@ -594,6 +609,14 @@ fn self_listen(config: &AppConfig) -> Option<std::net::SocketAddr> {
         addr.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     }
     Some(addr)
+}
+
+impl From<check::CheckError> for CommandError {
+    fn from(err: check::CheckError) -> Self {
+        match err {
+            check::CheckError::Io { source, .. } => CommandError::Io(source),
+        }
+    }
 }
 
 /// 让调用方不必显式写 `From<GenerateError>`。
