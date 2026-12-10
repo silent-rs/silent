@@ -590,7 +590,7 @@ impl Model {
         let _ = writeln!(out, "pub struct {name}Service;\n");
         let _ = writeln!(
             out,
-            "/// 当前用户的 ID。接上认证之后换成从请求里取到的值。\nconst SYSTEM_USER: &str = \"system\";\n"
+            "/// 审计字段里的操作人：当前登录用户的 ID，由 api 层从 `CurrentUser` 取了传进来。"
         );
 
         // page
@@ -653,7 +653,7 @@ impl Model {
         // create
         let _ = writeln!(
             out,
-            "    pub async fn create(db: &sea_orm::DatabaseConnection, input: &Create{name}Dto) -> AppResult<{name}Dto> {{"
+            "    pub async fn create(db: &sea_orm::DatabaseConnection, input: &Create{name}Dto, user_id: &str) -> AppResult<{name}Dto> {{"
         );
         let now_needed = self.audit.created_at.is_some() || self.audit.updated_at.is_some() || soft;
         if now_needed {
@@ -688,13 +688,13 @@ impl Model {
         if self.audit.created_by.is_some() {
             let _ = writeln!(
                 out,
-                "            created_by: Set(Some(SYSTEM_USER.to_owned())),"
+                "            created_by: Set(Some(user_id.to_owned())),"
             );
         }
         if self.audit.updated_by.is_some() {
             let _ = writeln!(
                 out,
-                "            updated_by: Set(Some(SYSTEM_USER.to_owned())),"
+                "            updated_by: Set(Some(user_id.to_owned())),"
             );
         }
         let _ = writeln!(out, "            ..Default::default()");
@@ -708,7 +708,7 @@ impl Model {
         let _ = writeln!(out, "    /// 没传的字段不动。",);
         let _ = writeln!(
             out,
-            "    pub async fn update(\n        db: &sea_orm::DatabaseConnection,\n        {pk_field}: &{pk_type},\n        input: &Update{name}Dto,\n    ) -> AppResult<{name}Dto> {{\n        let mut model: {module}::ActiveModel = existing(db, {pk_field}).await?.into();",
+            "    pub async fn update(\n        db: &sea_orm::DatabaseConnection,\n        {pk_field}: &{pk_type},\n        input: &Update{name}Dto,\n        user_id: &str,\n    ) -> AppResult<{name}Dto> {{\n        let mut model: {module}::ActiveModel = existing(db, {pk_field}).await?.into();",
             pk_type = pk.rust
         );
         for col in self.inputs() {
@@ -746,7 +746,7 @@ impl Model {
         if self.audit.updated_by.is_some() {
             let _ = writeln!(
                 out,
-                "        model.updated_by = Set(Some(SYSTEM_USER.to_owned()));"
+                "        model.updated_by = Set(Some(user_id.to_owned()));"
             );
         }
         let _ = writeln!(out, "        Ok(model.update(db).await?.into())");
@@ -757,13 +757,13 @@ impl Model {
             let _ = writeln!(out, "\n    /// 软删除：写 `deleted_at`，不删行。");
             let _ = writeln!(
                 out,
-                "    pub async fn remove(db: &sea_orm::DatabaseConnection, {pk_field}: &{pk_type}) -> AppResult<()> {{\n        let result = {module}::Entity::update_many()\n            .col_expr(\n                {module}::Column::DeletedAt,\n                Expr::value(chrono::Local::now().naive_local()),\n            )",
+                "    pub async fn remove(db: &sea_orm::DatabaseConnection, {pk_field}: &{pk_type}, user_id: &str) -> AppResult<()> {{\n        let result = {module}::Entity::update_many()\n            .col_expr(\n                {module}::Column::DeletedAt,\n                Expr::value(chrono::Local::now().naive_local()),\n            )",
                 pk_type = pk.rust
             );
             if self.audit.updated_by.is_some() {
                 let _ = writeln!(
                     out,
-                    "            .col_expr(\n                {module}::Column::UpdatedBy,\n                Expr::value(Some(SYSTEM_USER.to_owned())),\n            )"
+                    "            .col_expr(\n                {module}::Column::UpdatedBy,\n                Expr::value(Some(user_id.to_owned())),\n            )"
                 );
             }
             let _ = writeln!(
@@ -775,7 +775,7 @@ impl Model {
             let _ = writeln!(out, "\n    /// 删除一行。");
             let _ = writeln!(
                 out,
-                "    pub async fn remove(db: &sea_orm::DatabaseConnection, {pk_field}: &{pk_type}) -> AppResult<()> {{\n        let result = {module}::Entity::delete_many()\n            .filter({module}::Column::{pk_column}.eq({pk_field}))\n            .exec(db)\n            .await?;",
+                "    pub async fn remove(db: &sea_orm::DatabaseConnection, {pk_field}: &{pk_type}, _user_id: &str) -> AppResult<()> {{\n        let result = {module}::Entity::delete_many()\n            .filter({module}::Column::{pk_column}.eq({pk_field}))\n            .exec(db)\n            .await?;",
                 pk_type = pk.rust,
                 pk_column = pascal(&pk.name)
             );
@@ -840,7 +840,7 @@ impl Model {
         );
         let _ = writeln!(
             out,
-            "async fn page(\n    (State(app), page, ValidatedQuery(query)): (State<AppState>, Page, ValidatedQuery<{name}QueryDto>),\n) -> Result<Envelope<PageResult<{name}Dto>>> {{\n    Ok(Envelope::ok(\n        {name}Service::page(app.db.db(), &page.0, &query).await?,\n    ))\n}}\n"
+            "async fn page(\n    (State(app), page, ValidatedQuery(query), user): (State<AppState>, Page, ValidatedQuery<{name}QueryDto>, CurrentUser),\n) -> Result<Envelope<PageResult<{name}Dto>>> {{\n    user.require(\"{module}:list\")?;\n    Ok(Envelope::ok(\n        {name}Service::page(app.db.db(), &page.0, &query).await?,\n    ))\n}}\n"
         );
         let _ = writeln!(
             out,
@@ -848,7 +848,7 @@ impl Model {
         );
         let _ = writeln!(
             out,
-            "async fn create(\n    (State(app), ValidatedJson(input)): (State<AppState>, ValidatedJson<Create{name}Dto>),\n) -> Result<Created<{name}Dto>> {{\n    Ok(Created(Envelope::created(\n        {name}Service::create(app.db.db(), &input).await?,\n    )))\n}}\n"
+            "async fn create(\n    (State(app), ValidatedJson(input), user): (State<AppState>, ValidatedJson<Create{name}Dto>, CurrentUser),\n) -> Result<Created<{name}Dto>> {{\n    user.require(\"{module}:create\")?;\n    Ok(Created(Envelope::created(\n        {name}Service::create(app.db.db(), &input, &user.user_id).await?,\n    )))\n}}\n"
         );
         let path_param = format!(
             "(\"{}\" = {}, Path, description = \"主键\")",
@@ -860,7 +860,7 @@ impl Model {
         );
         let _ = writeln!(
             out,
-            "async fn detail(\n    (State(app), Path({pk_field})): (State<AppState>, Path<{}>),\n) -> Result<Envelope<{name}Dto>> {{\n    Ok(Envelope::ok(\n        {name}Service::get(app.db.db(), &{pk_field}).await?,\n    ))\n}}\n",
+            "async fn detail(\n    (State(app), Path({pk_field}), user): (State<AppState>, Path<{}>, CurrentUser),\n) -> Result<Envelope<{name}Dto>> {{\n    user.require(\"{module}:list\")?;\n    Ok(Envelope::ok(\n        {name}Service::get(app.db.db(), &{pk_field}).await?,\n    ))\n}}\n",
             pk.rust
         );
         let _ = writeln!(
@@ -869,7 +869,7 @@ impl Model {
         );
         let _ = writeln!(
             out,
-            "async fn update(\n    (State(app), Path({pk_field}), ValidatedJson(input)): (\n        State<AppState>,\n        Path<{}>,\n        ValidatedJson<Update{name}Dto>,\n    ),\n) -> Result<Envelope<{name}Dto>> {{\n    Ok(Envelope::ok(\n        {name}Service::update(app.db.db(), &{pk_field}, &input).await?,\n    ))\n}}\n",
+            "async fn update(\n    (State(app), Path({pk_field}), ValidatedJson(input), user): (\n        State<AppState>,\n        Path<{}>,\n        ValidatedJson<Update{name}Dto>,\n        CurrentUser,\n    ),\n) -> Result<Envelope<{name}Dto>> {{\n    user.require(\"{module}:update\")?;\n    Ok(Envelope::ok(\n        {name}Service::update(app.db.db(), &{pk_field}, &input, &user.user_id).await?,\n    ))\n}}\n",
             pk.rust
         );
         let _ = writeln!(
@@ -878,7 +878,7 @@ impl Model {
         );
         let _ = writeln!(
             out,
-            "async fn remove(\n    (State(app), Path({pk_field})): (State<AppState>, Path<{}>),\n) -> Result<Envelope<serde_json::Value>> {{\n    {name}Service::remove(app.db.db(), &{pk_field}).await?;\n    Ok(Envelope::ok(serde_json::Value::Null))\n}}",
+            "async fn remove(\n    (State(app), Path({pk_field}), user): (State<AppState>, Path<{}>, CurrentUser),\n) -> Result<Envelope<serde_json::Value>> {{\n    user.require(\"{module}:delete\")?;\n    {name}Service::remove(app.db.db(), &{pk_field}, &user.user_id).await?;\n    Ok(Envelope::ok(serde_json::Value::Null))\n}}",
             pk.rust
         );
         out
