@@ -41,6 +41,8 @@ pub struct ModuleOptions {
     pub force: bool,
     /// 只列出会写出、会变化的文件，不写入。
     pub dry_run: bool,
+    /// 模板覆盖目录：同名模板文件（dto.rs.tera 等）存在时优先用它。
+    pub templates_dir: Option<PathBuf>,
 }
 
 /// 一次生成的结果。
@@ -88,6 +90,9 @@ pub enum ModuleError {
     /// 生成或者格式化失败。
     #[error("生成模块失败：{0}")]
     Codegen(String),
+    /// 模板渲染失败（内置模板或覆盖模板的语法错误）。
+    #[error("模板渲染失败：{0}")]
+    Template(String),
     /// 读写文件失败。
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -110,7 +115,7 @@ pub async fn generate_module(
             table: options.table.clone(),
         })?;
     let model = Model::from_table(&table)?;
-    let files = model.render()?;
+    let files = model.render(options.templates_dir.as_deref())?;
 
     let mut generated = GeneratedModule {
         module: model.module.clone(),
@@ -177,6 +182,7 @@ struct Model {
 }
 
 /// 审计字段里有哪些：有的话 service 负责写入。
+#[derive(serde::Serialize)]
 struct AuditColumns {
     created_at: Option<String>,
     updated_at: Option<String>,
@@ -414,361 +420,122 @@ impl Model {
         self.columns.iter().filter(|col| col.name != "deleted_at")
     }
 
-    fn render(&self) -> Result<Vec<(PathBuf, String)>, ModuleError> {
+    fn render(&self, templates_dir: Option<&Path>) -> Result<Vec<(PathBuf, String)>, ModuleError> {
+        let tera = load_templates(templates_dir)?;
+        let ctx = self.context();
+        let render = |name: &str| -> Result<String, ModuleError> {
+            tera.render(name, &ctx)
+                .map_err(|e| ModuleError::Template(e.to_string()))
+        };
         let files = [
             (
                 PathBuf::from(format!("src/dto/{}.rs", self.module)),
-                self.dto(),
+                render("dto.rs.tera")?,
             ),
             (
                 PathBuf::from(format!("src/services/{}.rs", self.module)),
-                self.service(),
+                render("service.rs.tera")?,
             ),
             (
                 PathBuf::from(format!("src/api/{}.rs", self.module)),
-                self.api(),
+                render("api.rs.tera")?,
             ),
             (
                 PathBuf::from(format!("menu-{}.sql", self.module)),
-                self.menu_sql(),
+                render("menu.sql.tera")?,
             ),
             (
                 PathBuf::from(format!("web/src/views/{}View.vue", self.name)),
-                self.frontend_page(),
+                render("page.vue.tera")?,
             ),
         ];
         Ok(files.into_iter().collect())
     }
 
-    /// 菜单 SQL：目录 + 菜单 + 按钮行，权限码与生成的 handler 对齐。
-    /// 执行后菜单出现在菜单管理页，再在角色管理里分配给角色。
-    fn menu_sql(&self) -> String {
-        let module = &self.module;
-        let name = &self.name;
-        let path = if module.ends_with('s') {
-            module.clone()
+    /// 模板上下文：表信息 + 每列的派生字段（字段名、类型、校验、文档）。
+    fn context(&self) -> tera::Context {
+        let mut ctx = tera::Context::new();
+        ctx.insert("module", &self.module);
+        ctx.insert("name", &self.name);
+        ctx.insert("path", &self.path());
+        ctx.insert("pk_field", &field_name(&self.primary.name));
+        ctx.insert("pk_type", &self.primary.rust);
+        ctx.insert("pk_column", &pascal(&self.primary.name));
+        ctx.insert("auto_increment", &self.auto_increment);
+        ctx.insert("soft_delete", &self.soft_delete);
+        ctx.insert(
+            "now_needed",
+            &(self.audit.created_at.is_some()
+                || self.audit.updated_at.is_some()
+                || self.soft_delete),
+        );
+        ctx.insert("keyword", &self.keyword);
+        ctx.insert(
+            "params",
+            &match &self.keyword {
+                Some(_) => format!("{}QueryDto, PageQuery", self.name),
+                None => "PageQuery".to_owned(),
+            },
+        );
+        ctx.insert(
+            "keyword_pascal",
+            &self.keyword.as_deref().map(pascal).unwrap_or_default(),
+        );
+        ctx.insert("audit", &self.audit);
+        ctx.insert(
+            "actions",
+            &[
+                serde_json::json!({"code": "create", "label": "新建"}),
+                serde_json::json!({"code": "update", "label": "编辑"}),
+                serde_json::json!({"code": "delete", "label": "删除"}),
+            ],
+        );
+        let inputs: Vec<serde_json::Value> = self
+            .inputs()
+            .map(|col| {
+                serde_json::json!({
+                    "name": col.name,
+                    "field": field_name(&col.name),
+                    "rust": col.rust,
+                    "nullable": col.nullable,
+                    "optional": col.optional(),
+                    "is_copy": col.is_copy(),
+                    "default": col.default,
+                    "validate_attr": col.validate_attr(),
+                    "doc_create": doc_text(col, "新建时"),
+                    "doc_update": doc_text(col, "修改时"),
+                    "ts_type": if col.nullable {
+                        format!("{} | null", col.rust)
+                    } else {
+                        col.rust.to_owned()
+                    },
+                })
+            })
+            .collect();
+        ctx.insert("colspan", &(inputs.len() + 1));
+        ctx.insert("inputs", &inputs);
+        let outputs: Vec<serde_json::Value> = self
+            .outputs()
+            .map(|col| {
+                serde_json::json!({
+                    "name": col.name,
+                    "field": field_name(&col.name),
+                    "rust": col.rust,
+                    "output_type": self.output_type(col),
+                })
+            })
+            .collect();
+        ctx.insert("outputs", &outputs);
+        ctx
+    }
+
+    /// 路由路径：表名加复数 s（已经以 s 结尾就不加），和示例模块一致。
+    fn path(&self) -> String {
+        if self.module.ends_with('s') {
+            self.module.clone()
         } else {
-            format!("{module}s")
-        };
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "-- {name} 菜单（由 generate module 生成）。执行后在角色管理里分配给角色。"
-        );
-        let _ = writeln!(
-            out,
-            "INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)"
-        );
-        let _ = writeln!(
-            out,
-            "VALUES ('menu-{module}', NULL, '{name}', 'M', NULL, NULL, 10, 1, 1, datetime('now'), datetime('now'));"
-        );
-        let _ = writeln!(
-            out,
-            "INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)"
-        );
-        let _ = writeln!(
-            out,
-            "VALUES ('menu-{module}-main', 'menu-{module}', '{name}管理', 'C', '/{module}', '{module}:list', 1, 1, 1, datetime('now'), datetime('now'));"
-        );
-        for (action, label) in [
-            ("create", "新建"),
-            ("update", "编辑"),
-            ("delete", "删除"),
-        ] {
-            let _ = writeln!(
-                out,
-                "INSERT INTO sys_menu (id, parent_id, name, menu_type, path, permission, sort, visible, status, created_at, updated_at)"
-            );
-            let _ = writeln!(
-                out,
-                "VALUES ('menu-{module}-{action}', 'menu-{module}-main', '{label}', 'F', NULL, '{module}:{action}', 1, 1, 1, datetime('now'), datetime('now'));"
-            );
+            format!("{}s", self.module)
         }
-        let _ = writeln!(
-            out,
-            "-- 路由路径是 /api/{path}，前端页面路径是 /{module}（按需改名）。"
-        );
-        out
-    }
-
-    /// 前端列表页：表格 + 搜索 + 新建/编辑弹窗 + 删除，调用生成的后端接口。
-    fn frontend_page(&self) -> String {
-        let module = &self.module;
-        let name = &self.name;
-        let path = if module.ends_with('s') {
-            module.clone()
-        } else {
-            format!("{module}s")
-        };
-        let mut out = String::new();
-        let _ = writeln!(out, "<script setup lang=\"ts\">");
-        let _ = writeln!(out, "import {{ ref }} from 'vue'");
-        let _ = writeln!(
-            out,
-            "import {{ useMutation, useQuery, useQueryClient }} from '@tanstack/vue-query'"
-        );
-        let _ = writeln!(out, "import {{ api }} from '@/api/request'");
-        let _ = writeln!(out, "import {{ ApiError }} from '@/api/request'");
-        let _ = writeln!(out, "import {{ useAuthStore }} from '@/stores/auth'");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "// {name} 管理页。由 generate module 生成，之后归应用所有。");
-        let _ = writeln!(out, "const auth = useAuthStore()");
-        let _ = writeln!(out, "const queryClient = useQueryClient()");
-        let _ = writeln!(out, "const error = ref('')");
-        let _ = writeln!(out, "const keyword = ref('')");
-        let _ = writeln!(out, "const page = ref(1)");
-        let _ = writeln!(out, "const pageSize = ref(20)");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "interface {name}Item {{");
-        for col in self.inputs() {
-            let f = field_name(&col.name);
-            let ty = if col.nullable {
-                format!("{} | null", col.rust)
-            } else {
-                col.rust.to_owned()
-            };
-            let _ = writeln!(out, "  {f}: {ty}");
-        }
-        let _ = writeln!(out, "}}");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "const listQuery = useQuery({{");
-        let _ = writeln!(out, "  queryKey: ['{module}s', keyword, page, pageSize],");
-        let _ = writeln!(out, "  queryFn: () => {{");
-        let _ = writeln!(out, "    const qs = new URLSearchParams({{ page: String(page.value), pageSize: String(pageSize.value) }})");
-        let _ = writeln!(out, "    if (keyword.value) qs.set('keyword', keyword.value)");
-        let _ = writeln!(out, "    return api.get<{{ page: number; pageSize: number; total: number; items: {name}Item[] }}>(`/api/{path}?${{qs}}`)");
-        let _ = writeln!(out, "  }},");
-        let _ = writeln!(out, "}})");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "const showCreate = ref(false)");
-        let _ = writeln!(out, "const form = ref<Record<string, unknown>>({{}})");
-        let _ = writeln!(out, "const editingId = ref<string | null>(null)");
-        let _ = writeln!(out, "const editForm = ref<Record<string, unknown>>({{}})");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "function showErr(e: unknown) {{");
-        let _ = writeln!(out, "  error.value = e instanceof ApiError ? `${{e.message}}（traceId: ${{e.traceId}}）` : String(e)");
-        let _ = writeln!(out, "}}");
-        let _ = writeln!(out, "function invalidate() {{ queryClient.invalidateQueries({{ queryKey: ['{module}s'] }}) }}");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "const createMut = useMutation({{");
-        let _ = writeln!(out, "  mutationFn: () => api.post<{name}Item>('/api/{path}', form.value),");
-        let _ = writeln!(out, "  onSuccess: () => {{ showCreate.value = false; form.value = {{}}; invalidate() }},");
-        let _ = writeln!(out, "  onError: showErr,");
-        let _ = writeln!(out, "}})");
-        let _ = writeln!(out, "const updateMut = useMutation({{");
-        let _ = writeln!(out, "  mutationFn: () => api.put<{name}Item>(`/api/{path}/${{editingId.value}}`, editForm.value),");
-        let _ = writeln!(out, "  onSuccess: () => {{ editingId.value = null; invalidate() }},");
-        let _ = writeln!(out, "  onError: showErr,");
-        let _ = writeln!(out, "}})");
-        let _ = writeln!(out, "const deleteMut = useMutation({{");
-        let _ = writeln!(out, "  mutationFn: (id: string) => api.delete<null>(`/api/{path}/${{id}}`),");
-        let _ = writeln!(out, "  onSuccess: invalidate,");
-        let _ = writeln!(out, "  onError: showErr,");
-        let _ = writeln!(out, "}})");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "function openEdit(row: {name}Item) {{");
-        let _ = writeln!(out, "  editingId.value = String((row as Record<string, unknown>).{pk})", pk = field_name(&self.primary.name));
-        let _ = writeln!(out, "  editForm.value = {{ ...row }}");
-        let _ = writeln!(out, "}}");
-        let _ = writeln!(out, "</script>");
-        let _ = writeln!(out, "");
-        let _ = writeln!(out, "<template>");
-        let _ = writeln!(out, "  <div class=\"space-y-4\">");
-        let _ = writeln!(out, "    <div class=\"flex items-center justify-between\">");
-        let _ = writeln!(out, "      <h1 class=\"text-2xl font-semibold\">{name}管理</h1>");
-        let _ = writeln!(out, "      <button v-if=\"auth.hasPerm('{module}:create')\" class=\"h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90\" @click=\"showCreate = true\">新建</button>");
-        let _ = writeln!(out, "    </div>");
-        let _ = writeln!(out, "    <p v-if=\"error\" class=\"text-sm text-destructive\">{{{{ error }}}}</p>");
-        let _ = writeln!(out, "    <div class=\"flex gap-2\">");
-        let _ = writeln!(out, "      <input v-model=\"keyword\" class=\"h-9 w-64 rounded-md border bg-background px-3 text-sm\" placeholder=\"搜索\" @keyup.enter=\"page = 1\" />");
-        let _ = writeln!(out, "      <button class=\"h-9 rounded-md border px-4 text-sm hover:bg-accent\" @click=\"page = 1\">搜索</button>");
-        let _ = writeln!(out, "    </div>");
-        let _ = writeln!(out, "    <div class=\"overflow-hidden rounded-lg border bg-card\">");
-        let _ = writeln!(out, "      <table class=\"w-full text-sm\">");
-        let _ = writeln!(out, "        <thead class=\"border-b bg-muted/50 text-left text-muted-foreground\"><tr>");
-        for col in self.inputs() {
-            let _ = writeln!(out, "          <th class=\"px-4 py-2 font-medium\">{}</th>", field_name(&col.name));
-        }
-        let _ = writeln!(out, "          <th class=\"px-4 py-2 text-right font-medium\">操作</th>");
-        let _ = writeln!(out, "        </tr></thead>");
-        let _ = writeln!(out, "        <tbody>");
-        let _ = writeln!(out, "          <tr v-for=\"row in listQuery.data.value?.items ?? []\" :key=\"String((row as Record<string, unknown>).{pk})\" class=\"border-b last:border-0\">", pk = field_name(&self.primary.name));
-        for col in self.inputs() {
-            let f = field_name(&col.name);
-            let _ = writeln!(out, "            <td class=\"px-4 py-2\">{{{{ row.{f} ?? '-' }}}}</td>");
-        }
-        let _ = writeln!(out, "            <td class=\"space-x-2 px-4 py-2 text-right\">");
-        let _ = writeln!(out, "              <button v-if=\"auth.hasPerm('{module}:update')\" class=\"text-primary hover:underline\" @click=\"openEdit(row)\">编辑</button>");
-        let _ = writeln!(out, "              <button v-if=\"auth.hasPerm('{module}:delete')\" class=\"text-destructive hover:underline\" @click=\"deleteMut.mutate(String((row as Record<string, unknown>).{pk}))\">删除</button>", pk = field_name(&self.primary.name));
-        let _ = writeln!(out, "            </td>");
-        let _ = writeln!(out, "          </tr>");
-        let _ = writeln!(out, "          <tr v-if=\"(listQuery.data.value?.items.length ?? 0) === 0\"><td colspan=\"{}\" class=\"px-4 py-8 text-center text-muted-foreground\">暂无数据</td></tr>", self.inputs().count() + 1);
-        let _ = writeln!(out, "        </tbody>");
-        let _ = writeln!(out, "      </table>");
-        let _ = writeln!(out, "    </div>");
-        let _ = writeln!(out, "    <div class=\"flex items-center justify-between text-sm text-muted-foreground\">");
-        let _ = writeln!(out, "      <span>共 {{{{ listQuery.data.value?.total ?? 0 }}}} 条</span>");
-        let _ = writeln!(out, "      <div class=\"flex gap-2\">");
-        let _ = writeln!(out, "        <button class=\"rounded-md border px-3 py-1 hover:bg-accent disabled:opacity-40\" :disabled=\"page <= 1\" @click=\"page--\">上一页</button>");
-        let _ = writeln!(out, "        <span class=\"px-2 py-1\">第 {{{{ page }}}} 页</span>");
-        let _ = writeln!(out, "        <button class=\"rounded-md border px-3 py-1 hover:bg-accent disabled:opacity-40\" :disabled=\"(listQuery.data.value?.items.length ?? 0) < pageSize\" @click=\"page++\">下一页</button>");
-        let _ = writeln!(out, "      </div>");
-        let _ = writeln!(out, "    </div>");
-        // 新建弹窗
-        let _ = writeln!(out, "    <div v-if=\"showCreate\" class=\"fixed inset-0 z-50 flex items-center justify-center bg-black/50\" @click.self=\"showCreate = false\">");
-        let _ = writeln!(out, "      <form class=\"w-full max-w-md space-y-3 rounded-lg bg-card p-6\" @submit.prevent=\"createMut.mutate()\">");
-        let _ = writeln!(out, "        <h2 class=\"text-lg font-semibold\">新建{name}</h2>");
-        for col in self.inputs() {
-            let f = field_name(&col.name);
-            let req = if col.optional() { "" } else { " required" };
-            let _ = writeln!(out, "        <input v-model=\"form.{f}\"{} placeholder=\"{f}\" class=\"h-9 w-full rounded-md border bg-background px-3 text-sm\" />", req);
-        }
-        let _ = writeln!(out, "        <div class=\"flex justify-end gap-2 pt-2\">");
-        let _ = writeln!(out, "          <button type=\"button\" class=\"h-9 rounded-md border px-4 text-sm hover:bg-accent\" @click=\"showCreate = false\">取消</button>");
-        let _ = writeln!(out, "          <button type=\"submit\" class=\"h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90\">创建</button>");
-        let _ = writeln!(out, "        </div>");
-        let _ = writeln!(out, "      </form>");
-        let _ = writeln!(out, "    </div>");
-        // 编辑弹窗
-        let _ = writeln!(out, "    <div v-if=\"editingId\" class=\"fixed inset-0 z-50 flex items-center justify-center bg-black/50\" @click.self=\"editingId = null\">");
-        let _ = writeln!(out, "      <form class=\"w-full max-w-md space-y-3 rounded-lg bg-card p-6\" @submit.prevent=\"updateMut.mutate()\">");
-        let _ = writeln!(out, "        <h2 class=\"text-lg font-semibold\">编辑{name}</h2>");
-        for col in self.inputs() {
-            let f = field_name(&col.name);
-            let _ = writeln!(out, "        <input v-model=\"editForm.{f}\" placeholder=\"{f}\" class=\"h-9 w-full rounded-md border bg-background px-3 text-sm\" />");
-        }
-        let _ = writeln!(out, "        <div class=\"flex justify-end gap-2 pt-2\">");
-        let _ = writeln!(out, "          <button type=\"button\" class=\"h-9 rounded-md border px-4 text-sm hover:bg-accent\" @click=\"editingId = null\">取消</button>");
-        let _ = writeln!(out, "          <button type=\"submit\" class=\"h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90\">保存</button>");
-        let _ = writeln!(out, "        </div>");
-        let _ = writeln!(out, "      </form>");
-        let _ = writeln!(out, "    </div>");
-        let _ = writeln!(out, "  </div>");
-        let _ = writeln!(out, "</template>");
-        out
-    }
-
-    fn dto(&self) -> String {
-        let name = &self.name;
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "//! `{}` 的入参和出参。由 `generate module --table {}` 生成，之后归应用所有。",
-            self.module, self.module
-        );
-        let _ = writeln!(
-            out,
-            "\nuse entity::{};\nuse silent_boot::prelude::*;\n",
-            self.module
-        );
-
-        let _ = writeln!(out, "/// 新建一条 `{}` 记录。", self.module);
-        let _ = writeln!(
-            out,
-            "#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]"
-        );
-        let _ = writeln!(out, "#[serde(rename_all = \"camelCase\")]");
-        let _ = writeln!(out, "pub struct Create{name}Dto {{");
-        for col in self.inputs() {
-            self.write_field_doc(&mut out, col, "新建时");
-            let _ = write!(out, "{}", col.validate_attr());
-            let _ = write!(out, "    pub {}: ", field_name(&col.name));
-            if col.optional() {
-                let _ = write!(out, "Option<{}>", col.rust);
-            } else {
-                let _ = write!(out, "{}", col.rust);
-            }
-            let _ = writeln!(out, ",");
-        }
-        let _ = writeln!(out, "}}\n");
-
-        let _ = writeln!(out, "/// 修改一条 `{}` 记录。没传的字段不动。", self.module);
-        let _ = writeln!(
-            out,
-            "#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]"
-        );
-        let _ = writeln!(out, "#[serde(rename_all = \"camelCase\")]");
-        let _ = writeln!(out, "pub struct Update{name}Dto {{");
-        for col in self.inputs() {
-            self.write_field_doc(&mut out, col, "修改时");
-            let _ = write!(out, "{}", col.validate_attr());
-            let _ = writeln!(
-                out,
-                "    pub {}: Option<{}>,",
-                field_name(&col.name),
-                col.rust
-            );
-        }
-        let _ = writeln!(out, "}}\n");
-
-        let _ = writeln!(
-            out,
-            "/// 列表的查询条件。分页参数由 `Page` 提取器单独取，这里只有业务上的过滤条件。"
-        );
-        let _ = writeln!(
-            out,
-            "#[derive(Debug, Deserialize, Validate, utoipa::IntoParams)]"
-        );
-        let _ = writeln!(out, "#[into_params(parameter_in = Query)]");
-        let _ = writeln!(out, "pub struct {name}QueryDto {{");
-        if let Some(keyword) = &self.keyword {
-            let _ = writeln!(
-                out,
-                "    /// `{keyword}` 包含的关键字。\n    #[validate(length(max = 100))]\n    pub keyword: Option<String>,"
-            );
-        }
-        let _ = writeln!(out, "}}\n");
-
-        let _ = writeln!(out, "/// 一条 `{}` 记录的出参。", self.module);
-        let _ = writeln!(out, "#[derive(Debug, Serialize, utoipa::ToSchema)]");
-        let _ = writeln!(out, "#[serde(rename_all = \"camelCase\")]");
-        let _ = writeln!(out, "pub struct {name}Dto {{");
-        for col in self.outputs() {
-            let _ = writeln!(
-                out,
-                "    pub {}: {},",
-                field_name(&col.name),
-                self.output_type(col)
-            );
-        }
-        let _ = writeln!(out, "}}\n");
-        let _ = writeln!(
-            out,
-            "impl From<{module}::Model> for {name}Dto {{",
-            module = self.module
-        );
-        let _ = writeln!(out, "    fn from(model: {}::Model) -> Self {{", self.module);
-        let _ = writeln!(out, "        Self {{");
-        for col in self.outputs() {
-            let _ = writeln!(
-                out,
-                "            {}: model.{},",
-                field_name(&col.name),
-                field_name(&col.name)
-            );
-        }
-        let _ = writeln!(out, "        }}");
-        let _ = writeln!(out, "    }}");
-        let _ = writeln!(out, "}}");
-        out
-    }
-
-    fn write_field_doc(&self, out: &mut String, col: &Column, when: &str) {
-        let _ = writeln!(out, "    /// `{}` 列。", col.name);
-        let _ = writeln!(
-            out,
-            "    ///\n    /// {when}{}。",
-            if col.optional() {
-                if let Some(default) = &col.default {
-                    format!("可以不传，不传时用默认值 {default}")
-                } else {
-                    "可以不传".to_owned()
-                }
-            } else {
-                "必须给".to_owned()
-            }
-        );
     }
 
     fn output_type(&self, col: &Column) -> String {
@@ -779,333 +546,7 @@ impl Model {
             col.rust.to_owned()
         }
     }
-
-    fn service(&self) -> String {
-        let name = &self.name;
-        let module = &self.module;
-        let pk = &self.primary;
-        let pk_field = field_name(&pk.name);
-        let soft = self.soft_delete;
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "//! `{module}` 的业务逻辑：查询、新建、修改、删除。由 `generate module --table {module}` 生成，之后归应用所有。"
-        );
-        let _ = writeln!(
-            out,
-            "//!\n//! 审计字段（`created_at`、`updated_at`、`created_by`、`updated_by`）在这里写入：\n//! SeaORM 不会自动填充，实体的文件也不手改。\n"
-        );
-        let _ = writeln!(out, "use entity::{module};");
-        if soft {
-            let _ = writeln!(out, "use sea_orm::sea_query::Expr;");
-        }
-        let _ = writeln!(
-            out,
-            "use sea_orm::{{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set}};"
-        );
-        let _ = writeln!(out, "use silent_boot::prelude::*;\n");
-        let _ = writeln!(
-            out,
-            "use crate::dto::{module}::{{{name}Dto, {name}QueryDto, Create{name}Dto, Update{name}Dto}};\n"
-        );
-        let _ = writeln!(out, "pub struct {name}Service;\n");
-        let _ = writeln!(
-            out,
-            "/// 审计字段里的操作人：当前登录用户的 ID，由 api 层从 `CurrentUser` 取了传进来。"
-        );
-
-        // page
-        let _ = writeln!(out, "impl {name}Service {{");
-        let _ = writeln!(
-            out,
-            "    /// 分页查询{}。",
-            if soft {
-                "，只返回没删除的记录"
-            } else {
-                ""
-            }
-        );
-        let _ = writeln!(
-            out,
-            "    pub async fn page(\n        db: &sea_orm::DatabaseConnection,\n        page: &PageQuery,\n        query: &{name}QueryDto,\n    ) -> AppResult<PageResult<{name}Dto>> {{"
-        );
-        let _ = writeln!(out, "        let mut select = {module}::Entity::find();");
-        if soft {
-            let _ = writeln!(
-                out,
-                "        select = select.filter({module}::Column::DeletedAt.is_null());"
-            );
-        }
-        if let Some(keyword) = &self.keyword {
-            let column = pascal(keyword);
-            let _ = writeln!(
-                out,
-                "        if let Some(keyword) = query.keyword.as_deref().filter(|k| !k.is_empty()) {{\n            select = select.filter({module}::Column::{column}.contains(keyword));\n        }}"
-            );
-        }
-        let _ = match &self.audit.created_at {
-            Some(_) => writeln!(
-                out,
-                "        let select = select.order_by_desc({module}::Column::CreatedAt);"
-            ),
-            None => writeln!(
-                out,
-                "        let select = select.order_by_asc({module}::Column::{});",
-                pascal(&pk.name)
-            ),
-        };
-        let _ = writeln!(
-            out,
-            "        Ok(paginate(db, select, page, {name}Dto::from).await?)\n    }}\n"
-        );
-
-        // get
-        let _ = writeln!(
-            out,
-            "    /// 按主键取一条{}。",
-            if soft { "，删除的不算" } else { "" }
-        );
-        let _ = writeln!(
-            out,
-            "    pub async fn get(db: &sea_orm::DatabaseConnection, {pk_field}: &{pk_type}) -> AppResult<{name}Dto> {{\n        existing(db, {pk_field}).await.map({name}Dto::from)\n    }}\n",
-            pk_type = pk.rust
-        );
-
-        // create
-        let _ = writeln!(
-            out,
-            "    pub async fn create(db: &sea_orm::DatabaseConnection, input: &Create{name}Dto, user_id: &str) -> AppResult<{name}Dto> {{"
-        );
-        let now_needed = self.audit.created_at.is_some() || self.audit.updated_at.is_some() || soft;
-        if now_needed {
-            let _ = writeln!(out, "        let now = chrono::Local::now().naive_local();");
-        }
-        let _ = writeln!(out, "        let model = {module}::ActiveModel {{");
-        if self.auto_increment {
-            let _ = writeln!(out, "            {pk_field}: sea_orm::ActiveValue::NotSet,");
-        } else {
-            let _ = writeln!(out, "            {pk_field}: Set(scru128::new_string()),");
-        }
-        for col in self.inputs() {
-            let f = field_name(&col.name);
-            // 实现了 `Copy` 的类型不必 `clone()`，clippy 会拦。
-            let value = if col.is_copy() {
-                format!("input.{f}")
-            } else {
-                format!("input.{f}.clone()")
-            };
-            if let Some(default) = &col.default {
-                let _ = writeln!(out, "            {f}: Set({value}.unwrap_or({default})),");
-            } else {
-                let _ = writeln!(out, "            {f}: Set({value}),");
-            }
-        }
-        if self.audit.created_at.is_some() {
-            let _ = writeln!(out, "            created_at: Set(now),");
-        }
-        if self.audit.updated_at.is_some() {
-            let _ = writeln!(out, "            updated_at: Set(now),");
-        }
-        if self.audit.created_by.is_some() {
-            let _ = writeln!(
-                out,
-                "            created_by: Set(Some(user_id.to_owned())),"
-            );
-        }
-        if self.audit.updated_by.is_some() {
-            let _ = writeln!(
-                out,
-                "            updated_by: Set(Some(user_id.to_owned())),"
-            );
-        }
-        let _ = writeln!(out, "            ..Default::default()");
-        let _ = writeln!(out, "        }}");
-        let _ = writeln!(out, "        .insert(db)");
-        let _ = writeln!(out, "        .await?;");
-        let _ = writeln!(out, "        Ok(model.into())");
-        let _ = writeln!(out, "    }}\n");
-
-        // update
-        let _ = writeln!(out, "    /// 没传的字段不动。",);
-        let _ = writeln!(
-            out,
-            "    pub async fn update(\n        db: &sea_orm::DatabaseConnection,\n        {pk_field}: &{pk_type},\n        input: &Update{name}Dto,\n        user_id: &str,\n    ) -> AppResult<{name}Dto> {{\n        let mut model: {module}::ActiveModel = existing(db, {pk_field}).await?.into();",
-            pk_type = pk.rust
-        );
-        for col in self.inputs() {
-            let f = field_name(&col.name);
-            if col.nullable {
-                if col.is_copy() {
-                    let _ = writeln!(
-                        out,
-                        "        if let Some({f}) = input.{f} {{\n            model.{f} = Set(Some({f}));\n        }}"
-                    );
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "        if let Some({f}) = &input.{f} {{\n            model.{f} = Set(Some({f}.clone()));\n        }}"
-                    );
-                }
-            } else if col.is_copy() {
-                let _ = writeln!(
-                    out,
-                    "        if let Some({f}) = input.{f} {{\n            model.{f} = Set({f});\n        }}"
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "        if let Some({f}) = input.{f}.clone() {{\n            model.{f} = Set({f});\n        }}"
-                );
-            }
-        }
-        if self.audit.updated_at.is_some() {
-            let _ = writeln!(
-                out,
-                "        model.updated_at = Set(chrono::Local::now().naive_local());"
-            );
-        }
-        if self.audit.updated_by.is_some() {
-            let _ = writeln!(
-                out,
-                "        model.updated_by = Set(Some(user_id.to_owned()));"
-            );
-        }
-        let _ = writeln!(out, "        Ok(model.update(db).await?.into())");
-        let _ = writeln!(out, "    }}");
-
-        // remove
-        if soft {
-            let _ = writeln!(out, "\n    /// 软删除：写 `deleted_at`，不删行。");
-            let _ = writeln!(
-                out,
-                "    pub async fn remove(db: &sea_orm::DatabaseConnection, {pk_field}: &{pk_type}, user_id: &str) -> AppResult<()> {{\n        let result = {module}::Entity::update_many()\n            .col_expr(\n                {module}::Column::DeletedAt,\n                Expr::value(chrono::Local::now().naive_local()),\n            )",
-                pk_type = pk.rust
-            );
-            if self.audit.updated_by.is_some() {
-                let _ = writeln!(
-                    out,
-                    "            .col_expr(\n                {module}::Column::UpdatedBy,\n                Expr::value(Some(user_id.to_owned())),\n            )"
-                );
-            }
-            let _ = writeln!(
-                out,
-                "            .filter({module}::Column::{pk_column}.eq({pk_field}))\n            .filter({module}::Column::DeletedAt.is_null())\n            .exec(db)\n            .await?;",
-                pk_column = pascal(&pk.name)
-            );
-        } else {
-            let _ = writeln!(out, "\n    /// 删除一行。");
-            let _ = writeln!(
-                out,
-                "    pub async fn remove(db: &sea_orm::DatabaseConnection, {pk_field}: &{pk_type}, _user_id: &str) -> AppResult<()> {{\n        let result = {module}::Entity::delete_many()\n            .filter({module}::Column::{pk_column}.eq({pk_field}))\n            .exec(db)\n            .await?;",
-                pk_type = pk.rust,
-                pk_column = pascal(&pk.name)
-            );
-        }
-        let _ = writeln!(
-            out,
-            "        if result.rows_affected == 0 {{\n            return Err(AppError::not_found(\"{module}\"));\n        }}\n        Ok(())\n    }}\n}}\n"
-        );
-
-        let _ = writeln!(
-            out,
-            "/// 按主键取一条{}，取不到就是 404。\nasync fn existing(\n    db: &sea_orm::DatabaseConnection,\n    {pk_field}: &{pk_type},\n) -> AppResult<{module}::Model> {{\n    {module}::Entity::find_by_id({pk_field})",
-            if soft { "没删除的记录" } else { "记录" },
-            pk_type = pk.rust
-        );
-        if soft {
-            let _ = writeln!(
-                out,
-                "        .filter({module}::Column::DeletedAt.is_null())"
-            );
-        }
-        let _ = writeln!(
-            out,
-            "        .one(db)\n        .await?\n        .ok_or_else(|| AppError::not_found(\"{module}\"))\n}}"
-        );
-        out
-    }
-
-    fn api(&self) -> String {
-        // 路径用复数，和示例模块一致：`article` 对应 `/api/articles`。表名已经以 s 结尾就不加。
-        let path = if self.module.ends_with('s') {
-            self.module.clone()
-        } else {
-            format!("{}s", self.module)
-        };
-        let name = &self.name;
-        let module = &self.module;
-        let pk = &self.primary;
-        let pk_field = field_name(&pk.name);
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "//! `{module}` 的接口：从请求里取参数，调用 service，返回包络。由 `generate module --table {module}` 生成，之后归应用所有。"
-        );
-        let _ = writeln!(out, "//!\n//! 这里不写业务逻辑，也不直接操作实体。\n");
-        let _ = writeln!(out, "use silent_boot::prelude::*;\n");
-        let _ = writeln!(
-            out,
-            "use crate::dto::{module}::{{{name}Dto, {name}QueryDto, Create{name}Dto, Update{name}Dto}};\nuse crate::services::{module}::{name}Service;\n"
-        );
-        let _ = writeln!(
-            out,
-            "pub fn route() -> Route {{\n    Route::new(\"{path}\")\n        .get(page)\n        .post(create)\n        .append(Route::new(\"<{pk_field}>\").get(detail).put(update).delete(remove))\n}}\n"
-        );
-        let params = match &self.keyword {
-            Some(_) => format!("{name}QueryDto, PageQuery"),
-            None => "PageQuery".to_owned(),
-        };
-        let _ = writeln!(
-            out,
-            "#[utoipa::path(\n    get,\n    path = \"/api/{path}\",\n    params({params}),\n    responses((status = 200, body = Envelope<PageResult<{name}Dto>>))\n)]"
-        );
-        let _ = writeln!(
-            out,
-            "async fn page(\n    (State(app), page, ValidatedQuery(query), user): (State<AppState>, Page, ValidatedQuery<{name}QueryDto>, CurrentUser),\n) -> Result<Envelope<PageResult<{name}Dto>>> {{\n    user.require(\"{module}:list\")?;\n    Ok(Envelope::ok(\n        {name}Service::page(app.db.db(), &page.0, &query).await?,\n    ))\n}}\n"
-        );
-        let _ = writeln!(
-            out,
-            "#[utoipa::path(\n    post,\n    path = \"/api/{path}\",\n    request_body = Create{name}Dto,\n    responses(\n        (status = 201, body = Envelope<{name}Dto>),\n        (status = 422, description = \"参数校验失败，data 里是字段错误\")\n    )\n)]"
-        );
-        let _ = writeln!(
-            out,
-            "async fn create(\n    (State(app), ValidatedJson(input), user): (State<AppState>, ValidatedJson<Create{name}Dto>, CurrentUser),\n) -> Result<Created<{name}Dto>> {{\n    user.require(\"{module}:create\")?;\n    Ok(Created(Envelope::created(\n        {name}Service::create(app.db.db(), &input, &user.user_id).await?,\n    )))\n}}\n"
-        );
-        let path_param = format!(
-            "(\"{}\" = {}, Path, description = \"主键\")",
-            pk_field, pk.rust
-        );
-        let _ = writeln!(
-            out,
-            "#[utoipa::path(\n    get,\n    path = \"/api/{path}/{{{pk_field}}}\",\n    params({path_param}),\n    responses((status = 200, body = Envelope<{name}Dto>), (status = 404))\n)]"
-        );
-        let _ = writeln!(
-            out,
-            "async fn detail(\n    (State(app), Path({pk_field}), user): (State<AppState>, Path<{}>, CurrentUser),\n) -> Result<Envelope<{name}Dto>> {{\n    user.require(\"{module}:list\")?;\n    Ok(Envelope::ok(\n        {name}Service::get(app.db.db(), &{pk_field}).await?,\n    ))\n}}\n",
-            pk.rust
-        );
-        let _ = writeln!(
-            out,
-            "#[utoipa::path(\n    put,\n    path = \"/api/{path}/{{{pk_field}}}\",\n    params({path_param}),\n    request_body = Update{name}Dto,\n    responses((status = 200, body = Envelope<{name}Dto>), (status = 404), (status = 422))\n)]"
-        );
-        let _ = writeln!(
-            out,
-            "async fn update(\n    (State(app), Path({pk_field}), ValidatedJson(input), user): (\n        State<AppState>,\n        Path<{}>,\n        ValidatedJson<Update{name}Dto>,\n        CurrentUser,\n    ),\n) -> Result<Envelope<{name}Dto>> {{\n    user.require(\"{module}:update\")?;\n    Ok(Envelope::ok(\n        {name}Service::update(app.db.db(), &{pk_field}, &input, &user.user_id).await?,\n    ))\n}}\n",
-            pk.rust
-        );
-        let _ = writeln!(
-            out,
-            "#[utoipa::path(\n    delete,\n    path = \"/api/{path}/{{{pk_field}}}\",\n    params({path_param}),\n    responses((status = 200, description = \"已删除，data 为 null\"), (status = 404))\n)]"
-        );
-        let _ = writeln!(
-            out,
-            "async fn remove(\n    (State(app), Path({pk_field}), user): (State<AppState>, Path<{}>, CurrentUser),\n) -> Result<Envelope<serde_json::Value>> {{\n    user.require(\"{module}:delete\")?;\n    {name}Service::remove(app.db.db(), &{pk_field}, &user.user_id).await?;\n    Ok(Envelope::ok(serde_json::Value::Null))\n}}",
-            pk.rust
-        );
-        out
-    }
 }
-
 /// 字符串列的长度上限。
 fn max_length(kind: &ColumnType) -> Option<u32> {
     match kind {
@@ -1212,4 +653,44 @@ fn insert_sorted(
     let mut content = lines.join("\n");
     content.push('\n');
     Ok(content)
+}
+
+/// 内置模板：编译进 crate。`--templates <dir>` 时同名文件覆盖。
+const BUILTIN_TEMPLATES: [(&str, &str); 5] = [
+    ("dto.rs.tera", include_str!("templates/dto.rs.tera")),
+    ("service.rs.tera", include_str!("templates/service.rs.tera")),
+    ("api.rs.tera", include_str!("templates/api.rs.tera")),
+    ("menu.sql.tera", include_str!("templates/menu.sql.tera")),
+    ("page.vue.tera", include_str!("templates/page.vue.tera")),
+];
+
+/// 加载模板：先内置，再用覆盖目录里的同名文件替换。
+fn load_templates(dir: Option<&Path>) -> Result<tera::Tera, ModuleError> {
+    let mut tera = tera::Tera::new();
+    tera.add_raw_templates(BUILTIN_TEMPLATES.iter().map(|(n, c)| (*n, *c)))
+        .map_err(|e| ModuleError::Template(e.to_string()))?;
+    if let Some(dir) = dir {
+        for (name, _) in BUILTIN_TEMPLATES {
+            let path = dir.join(name);
+            if path.exists() {
+                let content = fs::read_to_string(&path)?;
+                tera.add_raw_template(name, &content)
+                    .map_err(|e| ModuleError::Template(e.to_string()))?;
+            }
+        }
+    }
+    Ok(tera)
+}
+
+/// 字段文档里"新建时/修改时"那句：必填还是可以不传。
+fn doc_text(col: &Column, when: &str) -> String {
+    let what = if col.optional() {
+        match &col.default {
+            Some(default) => format!("可以不传，不传时用默认值 {default}"),
+            None => "可以不传".to_owned(),
+        }
+    } else {
+        "必须给".to_owned()
+    };
+    format!("{when}{what}")
 }

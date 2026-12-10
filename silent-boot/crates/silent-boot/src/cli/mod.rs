@@ -215,6 +215,9 @@ pub enum Generate {
         /// 只列出会写出、会变化的文件，不写入。
         #[arg(long)]
         dry_run: bool,
+        /// 模板覆盖目录：同名模板文件（dto.rs.tera 等）存在时优先用它。
+        #[arg(long = "templates", value_name = "DIR")]
+        templates: Option<PathBuf>,
         /// 覆盖配置里的数据库地址。
         #[arg(long, value_name = "URL")]
         database_url: Option<String>,
@@ -562,6 +565,7 @@ pub async fn dispatch<W: io::Write>(
                     table,
                     force,
                     dry_run,
+                    templates,
                     database_url,
                 },
         } => {
@@ -573,6 +577,7 @@ pub async fn dispatch<W: io::Write>(
                 table,
                 force,
                 dry_run,
+                templates_dir: templates,
             };
             let generated = module::generate_module(&url, &ctx.root, &options).await?;
             writeln!(

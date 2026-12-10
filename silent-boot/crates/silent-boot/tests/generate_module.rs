@@ -137,13 +137,12 @@ async fn v36_generate_module_rebuilds_the_sample_module_from_its_table() {
         "{dto}"
     );
     assert!(dto.contains("pub status: Option<i8>"), "{dto}");
-    let menu_sql =
-        fs::read_to_string(sandbox.0.join("menu-article.sql")).expect("menu sql");
+    let menu_sql = fs::read_to_string(sandbox.0.join("menu-article.sql")).expect("menu sql");
     assert!(menu_sql.contains("INSERT INTO sys_menu"), "{menu_sql}");
     assert!(menu_sql.contains("'article:list'"), "{menu_sql}");
     assert!(menu_sql.contains("'article:create'"), "{menu_sql}");
-    let page = fs::read_to_string(sandbox.0.join("web/src/views/ArticleView.vue"))
-        .expect("frontend page");
+    let page =
+        fs::read_to_string(sandbox.0.join("web/src/views/ArticleView.vue")).expect("frontend page");
     assert!(page.contains("auth.hasPerm('article:create')"), "{page}");
     assert!(page.contains("/api/articles"), "{page}");
     let service = fs::read_to_string(sandbox.0.join("src/services/article.rs")).expect("service");
@@ -234,4 +233,47 @@ async fn v36_generate_module_reports_missing_tables_and_unsuitable_ones() {
     assert!(text.contains("<silent-boot:gen:mods>"), "{text}");
     // 失败时不留下任何文件。
     assert!(!app.path().join("src/api/article.rs").exists());
+}
+
+#[tokio::test]
+async fn v36_generate_module_uses_template_overrides() {
+    let (dir, db) = common::temp_db().await;
+    MigrationRunner::new("v36c")
+        .up(&db, &FrameworkMigrator, &AppMigrator, None)
+        .await
+        .expect("create the sample tables");
+    let url = common::url(&dir);
+    let app = tempfile::tempdir().expect("temp dir");
+    // 最小应用骨架：三个 mod.rs 带受管区块。
+    for (file, bare) in [
+        ("src/api/mod.rs", BARE_API_MOD),
+        ("src/dto/mod.rs", BARE_DTO_MOD),
+        ("src/services/mod.rs", BARE_DTO_MOD),
+    ] {
+        let path = app.path().join(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, bare).expect("mod.rs");
+    }
+    // 覆盖 dto 模板：只留一个标记结构。
+    let templates = tempfile::tempdir().expect("temp dir");
+    fs::write(
+        templates.path().join("dto.rs.tera"),
+        "// override for {{ module }}\npub struct OverrideMarker;\n",
+    )
+    .expect("override template");
+
+    let options = ModuleOptions {
+        table: "article".to_owned(),
+        templates_dir: Some(templates.path().to_path_buf()),
+        ..ModuleOptions::default()
+    };
+    module::generate_module(&url, app.path(), &options)
+        .await
+        .expect("generate with override");
+    let dto = fs::read_to_string(app.path().join("src/dto/article.rs")).expect("dto");
+    assert!(dto.contains("override for article"), "{dto}");
+    assert!(dto.contains("pub struct OverrideMarker;"), "{dto}");
+    // 没覆盖的模板仍用内置的。
+    let service = fs::read_to_string(app.path().join("src/services/article.rs")).expect("service");
+    assert!(service.contains("pub struct ArticleService;"), "{service}");
 }

@@ -203,8 +203,14 @@ fn v5_migrate_generate_table_writes_a_create_table_migration() {
     // 建表骨架：主键 + 审计列 + down 删表，业务列留 TODO。
     assert!(body.contains(".table(Article::Table)"), "{body}");
     assert!(body.contains("ColumnDef::new(Article::Id)"), "{body}");
-    assert!(body.contains("ColumnDef::new(Article::CreatedBy)"), "{body}");
-    assert!(body.contains("ColumnDef::new(Article::DeletedAt)"), "{body}");
+    assert!(
+        body.contains("ColumnDef::new(Article::CreatedBy)"),
+        "{body}"
+    );
+    assert!(
+        body.contains("ColumnDef::new(Article::DeletedAt)"),
+        "{body}"
+    );
     assert!(body.contains("async fn down"), "{body}");
     assert!(body.contains("TODO"), "{body}");
     // 登记进受管区块。
@@ -265,11 +271,7 @@ fn check_reports_layer_violations_and_missing_require() {
     );
 
     let report = check(root.path()).expect("check");
-    let codes: Vec<(&str, usize)> = report
-        .findings
-        .iter()
-        .map(|f| (f.code, f.line))
-        .collect();
+    let codes: Vec<(&str, usize)> = report.findings.iter().map(|f| (f.code, f.line)).collect();
     assert_eq!(
         codes,
         vec![

@@ -84,7 +84,11 @@ impl CheckReport {
 pub fn check(app_root: &Path) -> Result<CheckReport, CheckError> {
     let src = app_root.join("src");
     let mut report = CheckReport::default();
-    for (dir, layer) in [("dto", Layer::Dto), ("services", Layer::Service), ("api", Layer::Api)] {
+    for (dir, layer) in [
+        ("dto", Layer::Dto),
+        ("services", Layer::Service),
+        ("api", Layer::Api),
+    ] {
         let dir_path = src.join(dir);
         let mut files = Vec::new();
         collect_rs(&dir_path, &mut files)?;
@@ -153,8 +157,9 @@ fn check_file(file: &Path, source: &str, layer: Layer, findings: &mut Vec<Findin
                         file: file.to_path_buf(),
                         line: i + 1,
                         code: "dto-active-model",
-                        advice: "dto 里不要出现 ActiveModel：dto 只管校验和出参，数据库模型留在 service"
-                            .to_owned(),
+                        advice:
+                            "dto 里不要出现 ActiveModel：dto 只管校验和出参，数据库模型留在 service"
+                                .to_owned(),
                     });
                 }
             }
