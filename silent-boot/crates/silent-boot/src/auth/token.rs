@@ -124,7 +124,9 @@ impl TokenService {
         #[cfg(feature = "jwt")]
         if let Some(jwt) = &self.jwt {
             let token_id = scru128::new_string();
-            let access_token = self.sign_jwt(jwt, user_id, &token_id, access_expires_at, now)?;
+            let version = self.current_rbac_version().await;
+            let access_token =
+                self.sign_jwt(jwt, user_id, &token_id, access_expires_at, now, version)?;
             self.insert_with_id(
                 &token_id,
                 user_id,
@@ -214,7 +216,8 @@ impl TokenService {
         Ok(())
     }
 
-    /// 签发 JWT access token（HS256）。claims：sub=user_id、jti=令牌行 ID、iss、aud、iat、exp。
+    /// 签发 JWT access token（HS256）。claims：sub=user_id、jti=令牌行 ID、iss、aud、iat、exp、rv。
+    /// `rv` 是签发时的 rbac_version，强制下线递增版本后旧 JWT 立即失效（验签时比对）。
     #[cfg(feature = "jwt")]
     fn sign_jwt(
         &self,
@@ -223,6 +226,7 @@ impl TokenService {
         token_id: &str,
         expires_at: NaiveDateTime,
         now: NaiveDateTime,
+        rbac_version: i64,
     ) -> AppResult<String> {
         #[derive(serde::Serialize)]
         struct Claims {
@@ -233,6 +237,7 @@ impl TokenService {
             aud: String,
             iat: i64,
             exp: i64,
+            rv: i64,
         }
         let to_unix = |t: NaiveDateTime| t.and_utc().timestamp();
         let claims = Claims {
@@ -246,21 +251,37 @@ impl TokenService {
             aud: jwt.audience.clone(),
             iat: to_unix(now),
             exp: to_unix(expires_at),
+            rv: rbac_version,
         };
         let key = jsonwebtoken::EncodingKey::from_secret(jwt.secret.as_bytes());
         jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key)
             .map_err(|e| AppError::internal(anyhow::anyhow!("签发 JWT 失败：{e}")))
     }
 
-    /// 本地验签 JWT（不查库）。验签通过返回 (user_id, token_id)；不是 JWT 或验签失败返回 None。
+    /// 当前 rbac_version（JWT 签发/验签比对用）。查不到按 0。
+    #[cfg(feature = "jwt")]
+    async fn current_rbac_version(&self) -> i64 {
+        use sea_orm::EntityTrait;
+        super::entity::rbac_version::Entity::find_by_id("rbac".to_owned())
+            .one(&self.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|row| row.version)
+            .unwrap_or(0)
+    }
+
+    /// 本地验签 JWT（不查库）。验签通过返回 (user_id, token_id, rv)；不是 JWT 或验签失败返回 None。
     /// 调用方仍需查库确认未撤销（保证强制下线立即生效）。
     #[cfg(feature = "jwt")]
-    fn verify_jwt(&self, plain: &str) -> Option<(String, String)> {
+    fn verify_jwt(&self, plain: &str) -> Option<(String, String, i64)> {
         let jwt = self.jwt.as_ref()?;
         #[derive(serde::Deserialize)]
         struct Claims {
             sub: String,
             jti: String,
+            #[serde(default)]
+            rv: i64,
         }
         let key = jsonwebtoken::DecodingKey::from_secret(jwt.secret.as_bytes());
         let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
@@ -273,7 +294,24 @@ impl TokenService {
             validation.set_issuer(&[jwt.issuer.as_str()]);
         }
         let data = jsonwebtoken::decode::<Claims>(plain, &key, &validation).ok()?;
-        Some((data.claims.sub, data.claims.jti))
+        Some((data.claims.sub, data.claims.jti, data.claims.rv))
+    }
+
+    /// 只验签不查库：返回 JWT 里的 user_id（中间件统一路径用）。
+    /// 没启用 JWT 或验签失败返回 None。rv 与当前版本不一致（已被强制失效）也返回 None。
+    #[cfg(feature = "jwt")]
+    pub fn jwt_user_id(&self, plain: &str) -> Option<String> {
+        self.verify_jwt(plain).map(|(user_id, _, _)| user_id)
+    }
+
+    /// 验签并比对 rbac_version：返回 user_id（中间件统一路径用，异步查版本）。
+    #[cfg(feature = "jwt")]
+    pub async fn jwt_user_id_checked(&self, plain: &str) -> Option<String> {
+        let (user_id, _, rv) = self.verify_jwt(plain)?;
+        if rv != self.current_rbac_version().await {
+            return None;
+        }
+        Some(user_id)
     }
 
     /// 校验令牌。`kind` 不对、已撤销、已过期都返回 `None`（调用方统一回 401，不区分原因，
@@ -285,7 +323,7 @@ impl TokenService {
         // JWT access token：先本地验签拿到 user_id，再查库确认未撤销（强制下线立即生效）。
         #[cfg(feature = "jwt")]
         if kind == KIND_ACCESS
-            && let Some((user_id, token_id)) = self.verify_jwt(plain)
+            && let Some((user_id, token_id, _rv)) = self.verify_jwt(plain)
         {
             let row = sys_user_token::Entity::find_by_id(token_id)
                 .filter(sys_user_token::Column::RevokedAt.is_null())

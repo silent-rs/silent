@@ -69,3 +69,4 @@
     - 注：参数管理页面/接口已暂时去除（业务性太强，需要时再恢复）；菜单管理已恢复（页面 + 写接口），分配弹窗优化为树形渲染 + 搜索 + 父子联动 + 打开回显已选
 12. [x] 通用数据管理（`data-admin` feature）：按库结构对业务表动态增删改查（`/api/data/*`，权限码 `system:data:*`），表结构由 sea-schema 发现、数据操作由 sea-query 动态语句执行；排除迁移跟踪表与全部系统表（用户/角色/组/日志等已有专用页）；有 `deleted_at` 列时软删除，审计列服务端写入；前端新增数据管理页（表列表 → 行列表 → 编辑弹窗）；表/列中文名来自数据库注释（迁移用 `commented_column`/`commented_table` helper：MySQL 写真实 COMMENT，SQLite/PostgreSQL 写 `-- 注释` 进建表 SQL 后解析读回），无注释回退字段名
 13. [x] JWT 访问令牌（`jwt` feature）：`[auth.jwt]` 配置（secret/issuer/audience），启用后 access token 签发为 JWT（HS256），refresh 仍用不透明令牌存库轮换；中间件先本地验签再查库确认未撤销（强制下线立即生效）；适合 App 等没有 Cookie 的客户端用 Bearer JWT 调用
+14. [x] 统一认证路径：Web Session 改签名 Cookie 存储（`SignedCookieStore`，HMAC 签名，密钥 `auth.session_secret`，未配时复用 JWT secret 或随机生成），中间件三条来源（Session user_id / JWT sub / 不透明令牌）汇聚到同一份权限快照，前两条不查令牌表；Session 与 JWT 都带 `rbac_version`，强制下线/重置密码递增版本后旧凭证立即失效

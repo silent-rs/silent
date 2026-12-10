@@ -97,54 +97,84 @@ impl MiddleWareHandler for Auth {
             return next.call(req).await;
         }
         self.maybe_poll_version().await;
-        // 优先从 Session 取令牌（浏览器登录态），取不到再走 Bearer / 令牌 Cookie（API 客户端）。
-        let plain = super::session::access_token_from_session(&req)
-            .or_else(|| extract_access_token(&req, &self.service.config().cookie_name));
-        let Some(plain) = plain else {
+        // 统一认证路径：三条来源都汇聚到 user_id，再走同一份权限快照。
+        // 1) Session（签名 Cookie，浏览器登录态）：验签通过直接信任 user_id，不查令牌表；
+        // 2) Bearer JWT（App 等无 Cookie 客户端）：本地验签拿 sub，不查令牌表；
+        // 3) 不透明 Bearer / 令牌 Cookie：查库校验（兼容旧客户端）。
+        let user = match super::session::user_id_from_session(&req) {
+            Some(user_id) => {
+                // Session 版本比对：登录时的 rbac_version 与当前不一致说明已被强制失效。
+                let session_version = super::session::rbac_version_from_session(&req);
+                let current_version = self.service.current_rbac_version().await.unwrap_or(0);
+                if session_version.is_some_and(|v| v != current_version) {
+                    Ok(None)
+                } else {
+                    self.service.current_user_by_id(&user_id).await
+                }
+            }
+            None => {
+                let plain = extract_access_token(&req, &self.service.config().cookie_name);
+                match plain {
+                    Some(plain) => {
+                        #[cfg(feature = "jwt")]
+                        let jwt_user = self.service.tokens().jwt_user_id_checked(&plain).await;
+                        #[cfg(not(feature = "jwt"))]
+                        let jwt_user: Option<String> = None;
+                        match jwt_user {
+                            Some(user_id) => {
+                                let mut u = self.service.current_user_by_id(&user_id).await?;
+                                if let Some(user) = &mut u {
+                                    user.access_token = Some(plain);
+                                }
+                                Ok(u)
+                            }
+                            None => self.service.current_user(&plain).await,
+                        }
+                    }
+                    None => Ok(None),
+                }
+            }
+        };
+        let Some(mut user) = user? else {
             return Ok(unauthorized_response());
         };
-        match self.service.current_user(&plain).await {
-            Ok(Some(mut user)) => {
-                user.access_token = Some(plain);
-                req.extensions_mut().insert(user.clone());
-                // 写操作记操作日志：计时 + 结果。读操作（GET/HEAD/OPTIONS）不记，避免日志爆炸。
-                let method = req.method().as_str().to_owned();
-                let is_write = !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
-                let started = std::time::Instant::now();
-                let ctx = request_context(&self.service, &req);
-                let module = module_of_path(&path);
-                let operation = format!("{method} {path}");
-                let res = next.call(req).await;
-                if is_write {
-                    let duration_ms = started.elapsed().as_millis() as i64;
-                    let (result, error_message_owned) = match &res {
-                        Ok(resp) if resp.status().is_success() => ("success", None),
-                        Ok(resp) => ("failure", Some(resp.status().as_str().to_owned())),
-                        Err(e) => ("failure", Some(e.message().to_owned())),
-                    };
-                    let error_message = error_message_owned.as_deref();
-                    self.service
-                        .record_operation(&super::service::OperationLogEntry {
-                            user_id: Some(user.user_id.clone()),
-                            username: Some(user.username.clone()),
-                            module,
-                            operation: Some(operation),
-                            method,
-                            path,
-                            ctx,
-                            result: result.to_owned(),
-                            error_message: error_message.map(str::to_owned),
-                            duration_ms,
-                        })
-                        .await;
-                }
-                res
+        {
+            user.access_token = user
+                .access_token
+                .or_else(|| super::session::access_token_from_session(&req));
+            req.extensions_mut().insert(user.clone());
+            // 写操作记操作日志：计时 + 结果。读操作（GET/HEAD/OPTIONS）不记，避免日志爆炸。
+            let method = req.method().as_str().to_owned();
+            let is_write = !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
+            let started = std::time::Instant::now();
+            let ctx = request_context(&self.service, &req);
+            let module = module_of_path(&path);
+            let operation = format!("{method} {path}");
+            let res = next.call(req).await;
+            if is_write {
+                let duration_ms = started.elapsed().as_millis() as i64;
+                let (result, error_message_owned) = match &res {
+                    Ok(resp) if resp.status().is_success() => ("success", None),
+                    Ok(resp) => ("failure", Some(resp.status().as_str().to_owned())),
+                    Err(e) => ("failure", Some(e.message().to_owned())),
+                };
+                let error_message = error_message_owned.as_deref();
+                self.service
+                    .record_operation(&super::service::OperationLogEntry {
+                        user_id: Some(user.user_id.clone()),
+                        username: Some(user.username.clone()),
+                        module,
+                        operation: Some(operation),
+                        method,
+                        path,
+                        ctx,
+                        result: result.to_owned(),
+                        error_message: error_message.map(str::to_owned),
+                        duration_ms,
+                    })
+                    .await;
             }
-            Ok(None) => Ok(unauthorized_response()),
-            Err(e) => {
-                tracing::error!(error = %e, "加载当前用户失败");
-                Ok(unauthorized_response())
-            }
+            res
         }
     }
 }

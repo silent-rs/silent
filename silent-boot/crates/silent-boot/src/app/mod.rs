@@ -408,7 +408,15 @@ fn assemble(
         // 顺序：CookieMiddleware（填充 CookieJar）→ SessionMiddleware → Auth。
         // 两者都用 hook_first，后调用的在前，所以先挂 Session 再挂 Cookie。
         // 服务端建路由树时也会自动挂 Cookie，但显式挂上后 TestClient 里也能测 Session。
-        root.set_session_store(saysion::MemoryStore::new());
+        // Session 存储用签名 Cookie（数据在 Cookie 里、HMAC 签名防篡改）：
+        // 中间件验签通过直接信任 user_id，不查令牌表，和 JWT 路径统一。
+        let secret = config.auth.session_secret();
+        if config.auth.session_secret.is_empty() && config.auth.jwt.secret.is_empty() {
+            tracing::warn!(
+                "未配置 auth.session_secret（也未启用 JWT），Session 签名密钥随机生成，重启后登录态失效"
+            );
+        }
+        root.set_session_store(crate::auth::session::SignedCookieStore::new(secret));
         root.check_cookie();
     }
     // 认证中间件在错误处理里面：401 响应自己就是包络，不需要再过 ErrorHandler。

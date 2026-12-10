@@ -101,7 +101,8 @@ async fn login(
     let outcome = service
         .login(&input.username, &input.password, &ctx)
         .await?;
-    super::session::store_login_session(&mut req, &outcome.user.user_id, &outcome.tokens);
+    let version = service.current_rbac_version().await.unwrap_or(0);
+    super::session::store_login_session(&mut req, &outcome.user.user_id, &outcome.tokens, version);
     Ok(token_response(&service, &outcome.tokens, &req))
 }
 
@@ -116,7 +117,13 @@ async fn refresh(mut req: Request, State(service): State<Arc<AuthService>>) -> R
     let ctx = request_context(&service, &req);
     match service.refresh(&plain, &ctx).await? {
         Some(outcome) => {
-            super::session::store_login_session(&mut req, &outcome.user.user_id, &outcome.tokens);
+            let version = service.current_rbac_version().await.unwrap_or(0);
+            super::session::store_login_session(
+                &mut req,
+                &outcome.user.user_id,
+                &outcome.tokens,
+                version,
+            );
             Ok(token_response(&service, &outcome.tokens, &req))
         }
         None => Ok(unauthorized()),

@@ -421,6 +421,16 @@ impl AuthService {
         Ok(Some(user))
     }
 
+    /// 按已验证的 user_id 加载当前用户（Session 签名 / JWT 验签通过后用，不查令牌表）。
+    /// 用户不存在或已停用返回 `None`。
+    pub async fn current_user_by_id(&self, user_id: &str) -> AppResult<Option<CurrentUser>> {
+        match self.load_user_snapshot(user_id).await {
+            Ok(user) => Ok(Some(user)),
+            Err(AppError::Unauthorized) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// 加载（或取缓存的）用户权限快照：角色、权限码、数据范围。
     pub async fn load_user_snapshot(&self, user_id: &str) -> AppResult<CurrentUser> {
         {
@@ -1015,10 +1025,11 @@ impl AuthService {
         active.updated_at = Set(chrono::Local::now().naive_local());
         active.update(&self.db).await?;
         self.tokens.revoke_all_for_user(user_id).await?;
+        self.bump_rbac_version().await?;
         Ok(())
     }
 
-    /// 强制下线：撤销用户全部令牌。
+    /// 强制下线：撤销用户全部令牌，并递增 rbac_version（让已签发的 Session/JWT 立即失效）。
     pub async fn force_logout(&self, user_id: &str) -> AppResult<()> {
         let exists = sys_user::Entity::find_by_id(user_id.to_owned())
             .filter(sys_user::Column::DeletedAt.is_null())
@@ -1028,6 +1039,7 @@ impl AuthService {
             return Err(AppError::not_found("用户"));
         }
         self.tokens.revoke_all_for_user(user_id).await?;
+        self.bump_rbac_version().await?;
         Ok(())
     }
 

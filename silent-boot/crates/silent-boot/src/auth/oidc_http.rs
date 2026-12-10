@@ -154,7 +154,8 @@ async fn callback(
             return Ok(fail_response("callback_failed"));
         }
     };
-    super::session::store_login_session(&mut req, &user_id, &tokens);
+    let version = auth.current_rbac_version().await.unwrap_or(0);
+    super::session::store_login_session(&mut req, &user_id, &tokens, version);
     let mut res = Response::redirect(&redirect_target)?;
     let access_max_age = (tokens.access_expires_at - chrono::Local::now().naive_local())
         .num_seconds()

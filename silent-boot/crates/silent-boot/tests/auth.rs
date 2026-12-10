@@ -560,7 +560,8 @@ async fn session_cookie_keeps_login_state_without_bearer_or_token_cookie() {
         .await;
     assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
 
-    // 登出后 Session 销毁：再带同一个 Session Cookie 应 401。
+    // 登出：销毁 Session 并清 Cookie。签名 Cookie 无服务端状态，旧 Cookie 重放仍有效
+    // （真实浏览器登出后会丢弃 Cookie，不会重放）；强制下线靠 rbac_version 递增立即失效。
     let res = TestClient::post("/api/auth/logout")
         .header("cookie", format!("silent-web-session={session_cookie}"))
         .send(app.router())
@@ -570,7 +571,33 @@ async fn session_cookie_keeps_login_state_without_bearer_or_token_cookie() {
         .header("cookie", format!("silent-web-session={session_cookie}"))
         .send(app.router())
         .await;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "登出后旧 Cookie 重放仍有效（无状态 Cookie 语义）"
+    );
+    // 强制下线递增 rbac_version 后，旧 Session 立即失效。
+    let service = app.state().auth_service().expect("auth service");
+    let user_id = {
+        let db = app.state().db.db();
+        sys_user::Entity::find()
+            .filter(sys_user::Column::Username.eq("heidi".to_owned()))
+            .one(db)
+            .await
+            .expect("find user")
+            .expect("user exists")
+            .id
+    };
+    service.force_logout(&user_id).await.expect("force logout");
+    let res = TestClient::get("/api/articles")
+        .header("cookie", format!("silent-web-session={session_cookie}"))
+        .send(app.router())
+        .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::UNAUTHORIZED,
+        "强制下线后旧 Session 应失效"
+    );
 }
 
 #[tokio::test]

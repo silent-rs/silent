@@ -297,6 +297,10 @@ pub struct AuthConfig {
     pub oidc: OidcConfig,
     /// `[auth.jwt]`：JWT 访问令牌。需要 `jwt` feature。
     pub jwt: JwtConfig,
+    /// Session Cookie 签名密钥（至少 32 字节）。建议只通过环境变量
+    /// `APP__AUTH__SESSION_SECRET` 注入。不写时：启用了 JWT 就复用 JWT secret，
+    /// 否则启动时随机生成并打警告（重启后所有登录态失效）。
+    pub session_secret: String,
 }
 impl Default for AuthConfig {
     fn default() -> Self {
@@ -317,6 +321,7 @@ impl Default for AuthConfig {
             bootstrap_username: "admin".to_owned(),
             oidc: OidcConfig::default(),
             jwt: JwtConfig::default(),
+            session_secret: String::new(),
         }
     }
 }
@@ -324,6 +329,20 @@ impl AuthConfig {
     /// Cookie 是否加 `Secure`。
     pub fn cookie_secure_for(&self, env: Env) -> bool {
         self.cookie_secure.unwrap_or(env.is_production())
+    }
+
+    /// Session Cookie 签名密钥：优先 `session_secret`，其次 JWT secret，
+    /// 都没有时随机生成（重启后登录态失效，调用方应打警告）。
+    pub fn session_secret(&self) -> String {
+        if !self.session_secret.is_empty() {
+            return self.session_secret.clone();
+        }
+        if self.jwt.enabled && !self.jwt.secret.is_empty() {
+            return self.jwt.secret.clone();
+        }
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("getrandom failed");
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
     /// 校验认证段的取值。`validate` 里调用。
     fn validate(&self) -> Result<(), ConfigError> {
@@ -379,7 +398,13 @@ impl AuthConfig {
             ));
         }
         self.oidc.validate()?;
-        self.jwt.validate()
+        self.jwt.validate()?;
+        if !self.session_secret.is_empty() && self.session_secret.len() < 32 {
+            return Err(ConfigError::Invalid(
+                "auth.session_secret 至少 32 字节".to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
