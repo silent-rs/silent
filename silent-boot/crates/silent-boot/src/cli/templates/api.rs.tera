@@ -1,0 +1,98 @@
+//! `{{ module }}` 的接口：从请求里取参数，调用 service，返回包络。由 `generate module --table {{ module }}` 生成，之后归应用所有。
+//!
+//! 这里不写业务逻辑，也不直接操作实体。
+
+use silent_boot::prelude::*;
+
+use crate::dto::{{ module }}::{{ '{' }}{{ name }}Dto, {{ name }}QueryDto, Create{{ name }}Dto, Update{{ name }}Dto};
+use crate::services::{{ module }}::{{ name }}Service;
+
+pub fn route() -> Route {
+    Route::new("{{ path }}")
+        .get(page)
+        .post(create)
+        .append(Route::new("<{{ pk_field }}>").get(detail).put(update).delete(remove))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/{{ path }}",
+    params({{ params }}),
+    responses((status = 200, body = Envelope<PageResult<{{ name }}Dto>>))
+)]
+async fn page(
+    (State(app), page, ValidatedQuery(query), user): (State<AppState>, Page, ValidatedQuery<{{ name }}QueryDto>, CurrentUser),
+) -> Result<Envelope<PageResult<{{ name }}Dto>>> {
+    user.require("{{ module }}:list")?;
+    Ok(Envelope::ok(
+        {{ name }}Service::page(app.db.db(), &page.0, &query).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/{{ path }}",
+    request_body = Create{{ name }}Dto,
+    responses(
+        (status = 201, body = Envelope<{{ name }}Dto>),
+        (status = 422, description = "参数校验失败，data 里是字段错误")
+    )
+)]
+async fn create(
+    (State(app), ValidatedJson(input), user): (State<AppState>, ValidatedJson<Create{{ name }}Dto>, CurrentUser),
+) -> Result<Created<{{ name }}Dto>> {
+    user.require("{{ module }}:create")?;
+    Ok(Created(Envelope::created(
+        {{ name }}Service::create(app.db.db(), &input, &user.user_id).await?,
+    )))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/{{ path }}/{{ '{' }}{{ pk_field }}{{ '}' }}",
+    params(("{{ pk_field }}" = {{ pk_type }}, Path, description = "主键")),
+    responses((status = 200, body = Envelope<{{ name }}Dto>), (status = 404))
+)]
+async fn detail(
+    (State(app), Path({{ pk_field }}), user): (State<AppState>, Path<{{ pk_type }}>, CurrentUser),
+) -> Result<Envelope<{{ name }}Dto>> {
+    user.require("{{ module }}:list")?;
+    Ok(Envelope::ok(
+        {{ name }}Service::get(app.db.db(), &{{ pk_field }}).await?,
+    ))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/{{ path }}/{{ '{' }}{{ pk_field }}{{ '}' }}",
+    params(("{{ pk_field }}" = {{ pk_type }}, Path, description = "主键")),
+    request_body = Update{{ name }}Dto,
+    responses((status = 200, body = Envelope<{{ name }}Dto>), (status = 404), (status = 422))
+)]
+async fn update(
+    (State(app), Path({{ pk_field }}), ValidatedJson(input), user): (
+        State<AppState>,
+        Path<{{ pk_type }}>,
+        ValidatedJson<Update{{ name }}Dto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<{{ name }}Dto>> {
+    user.require("{{ module }}:update")?;
+    Ok(Envelope::ok(
+        {{ name }}Service::update(app.db.db(), &{{ pk_field }}, &input, &user.user_id).await?,
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/{{ path }}/{{ '{' }}{{ pk_field }}{{ '}' }}",
+    params(("{{ pk_field }}" = {{ pk_type }}, Path, description = "主键")),
+    responses((status = 200, description = "已删除，data 为 null"), (status = 404))
+)]
+async fn remove(
+    (State(app), Path({{ pk_field }}), user): (State<AppState>, Path<{{ pk_type }}>, CurrentUser),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("{{ module }}:delete")?;
+    {{ name }}Service::remove(app.db.db(), &{{ pk_field }}, &user.user_id).await?;
+    Ok(Envelope::ok(serde_json::Value::Null))
+}

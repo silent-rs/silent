@@ -1,0 +1,56 @@
+//! `{{ module }}` 的入参和出参。由 `generate module --table {{ module }}` 生成，之后归应用所有。
+
+use entity::{{ module }};
+use silent_boot::prelude::*;
+
+/// 新建一条 `{{ module }}` 记录。
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Create{{ name }}Dto {
+{% for col in inputs %}
+    /// `{{ col.name }}` 列。
+    ///
+    /// {{ col.doc_create }}。
+{% if col.validate_attr %}    {{ col.validate_attr | trim }}
+{% endif %}    pub {{ col.field }}: {% if col.optional %}Option<{{ col.rust }}>{% else %}{{ col.rust }}{% endif %},
+{% endfor %}}
+
+/// 修改一条 `{{ module }}` 记录。没传的字段不动。
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Update{{ name }}Dto {
+{% for col in inputs %}
+    /// `{{ col.name }}` 列。
+    ///
+    /// {{ col.doc_update }}。
+{% if col.validate_attr %}    {{ col.validate_attr | trim }}
+{% endif %}    pub {{ col.field }}: Option<{{ col.rust }}>,
+{% endfor %}}
+
+/// 列表的查询条件。分页参数由 `Page` 提取器单独取，这里只有业务上的过滤条件。
+#[derive(Debug, Deserialize, Validate, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct {{ name }}QueryDto {
+{% if keyword %}
+    /// `{{ keyword }}` 包含的关键字。
+    #[validate(length(max = 100))]
+    pub keyword: Option<String>,
+{% endif %}}
+
+/// 一条 `{{ module }}` 记录的出参。
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct {{ name }}Dto {
+{% for col in outputs %}
+    pub {{ col.field }}: {{ col.output_type }},
+{% endfor %}}
+
+impl From<{{ module }}::Model> for {{ name }}Dto {
+    fn from(model: {{ module }}::Model) -> Self {
+        Self {
+{% for col in outputs %}
+            {{ col.field }}: model.{{ col.field }},
+{% endfor %}
+        }
+    }
+}

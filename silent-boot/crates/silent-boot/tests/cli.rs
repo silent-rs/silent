@@ -185,3 +185,135 @@ fn v5_migrate_generate_writes_the_file_and_registers_it() {
         "only lib.rs should exist"
     );
 }
+
+#[test]
+fn v5_migrate_generate_table_writes_a_create_table_migration() {
+    use silent_boot::cli::migrate::{self, GenerateError};
+
+    let crate_dir = tempfile::tempdir().expect("temp dir");
+    let src = crate_dir.path().join("src");
+    fs::create_dir_all(&src).expect("src dir");
+    fs::write(src.join("lib.rs"), MIGRATOR_TEMPLATE).expect("lib.rs");
+    let at =
+        NaiveDateTime::parse_from_str("2026-11-26 09:30:00", "%Y-%m-%d %H:%M:%S").expect("time");
+
+    let created = migrate::generate_table("article", at, crate_dir.path()).expect("generate");
+    assert_eq!(created.module, "m20261126_093000_create_article");
+    let body = fs::read_to_string(&created.file).expect("migration file");
+    // 建表骨架：主键 + 审计列 + down 删表，业务列留 TODO。
+    assert!(body.contains(".table(Article::Table)"), "{body}");
+    assert!(body.contains("ColumnDef::new(Article::Id)"), "{body}");
+    assert!(
+        body.contains("ColumnDef::new(Article::CreatedBy)"),
+        "{body}"
+    );
+    assert!(
+        body.contains("ColumnDef::new(Article::DeletedAt)"),
+        "{body}"
+    );
+    assert!(body.contains("async fn down"), "{body}");
+    assert!(body.contains("TODO"), "{body}");
+    // 登记进受管区块。
+    let lib = fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
+    assert!(lib.contains("pub mod m20261126_093000_create_article;"));
+    assert!(lib.contains("Box::new(m20261126_093000_create_article::Migration),"));
+
+    // 表名不合法：大写、连字符、数字开头、空。
+    for bad in ["Article", "my-table", "1article", ""] {
+        assert!(
+            matches!(
+                migrate::generate_table(bad, at, crate_dir.path()),
+                Err(GenerateError::InvalidName(_))
+            ),
+            "{bad:?} should be rejected"
+        );
+    }
+    // 同一秒重复生成：报错。
+    assert!(matches!(
+        migrate::generate_table("article", at, crate_dir.path()),
+        Err(GenerateError::AlreadyExists(_))
+    ));
+}
+
+#[test]
+fn check_reports_layer_violations_and_missing_require() {
+    use silent_boot::cli::check::check;
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let write = |rel: &str, body: &str| {
+        let path = root.path().join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, body).expect("write");
+    };
+    // dto 里出现 ActiveModel。
+    write(
+        "src/dto/article.rs",
+        "pub struct ArticleDto;\n// ActiveModel 只在注释里，不算\n",
+    );
+    write(
+        "src/dto/bad.rs",
+        "use sea_orm::ActiveModelTrait;\npub struct Bad;\n",
+    );
+    // service 里出现 HTTP 类型。
+    write(
+        "src/services/article.rs",
+        "pub fn f(req: silent::Request) {}\n",
+    );
+    // api 里直接用 Entity::，且 handler 没有 require。
+    write(
+        "src/api/article.rs",
+        "async fn page() { let _ = article::Entity::find(); }\n         async fn create(user: CurrentUser) { user.require(\"article:create\")?; }\n",
+    );
+    // 带 no-permission 标记的文件跳过 require 检查。
+    write(
+        "src/api/public.rs",
+        "// silent-boot: no-permission\nasync fn login() {}\n",
+    );
+
+    let report = check(root.path()).expect("check");
+    let codes: Vec<(&str, usize)> = report.findings.iter().map(|f| (f.code, f.line)).collect();
+    assert_eq!(
+        codes,
+        vec![
+            ("api-entity", 1),
+            ("missing-require", 1),
+            ("dto-active-model", 1),
+            ("service-http", 1),
+        ],
+        "{:?}",
+        report.findings
+    );
+    assert_eq!(report.checked, 5);
+}
+
+#[test]
+fn check_passes_on_clean_tree() {
+    use silent_boot::cli::check::check;
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let write = |rel: &str, body: &str| {
+        let path = root.path().join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, body).expect("write");
+    };
+    write("src/dto/article.rs", "pub struct ArticleDto;\n");
+    write("src/services/article.rs", "pub fn f() {}\n");
+    write(
+        "src/api/article.rs",
+        "async fn page(user: CurrentUser) { user.require(\"article:list\")?; }\n",
+    );
+
+    let report = check(root.path()).expect("check");
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.checked, 3);
+}
+
+#[test]
+fn check_errors_when_not_in_an_app_directory() {
+    use silent_boot::cli::check::{CheckError, check};
+
+    let root = tempfile::tempdir().expect("temp dir");
+    // 没有 src/dto|services|api：报错，而不是报 0 文件 ok。
+    let err = check(root.path()).expect_err("no app dirs");
+    assert!(matches!(err, CheckError::NoAppRoot { .. }), "{err:?}");
+}

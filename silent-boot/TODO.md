@@ -21,7 +21,7 @@
 - [x] 前端静态资源与 SPA 兜底；`base_path`
 - [x] OpenAPI：`openapi` feature，挂载 Swagger UI，`Envelope`、`PageResult` 可以直接写进文档
 - [x] `dev` 和启动器打通：`--migrate`、待执行迁移的提示、页面脚本自动注入；构建没过时上一次的版本接着运行（F29）
-- [x] 脚手架 `new`：迁移 crate、实体 crate、分层的示例模块、接口测试、配置、Makefile、README、AGENTS.md；示例应用 `examples/demo`
+- [x] 脚手架 `new`：迁移 crate、实体 crate、分层的示例模块、接口测试、配置、Makefile、README、AGENTS.md；示例应用（不提交进仓库，本地用 `new` 生成，见 docs/demo.md）
 - [x] `migrate lint`、`baseline`、`repair`
 - [x] `healthcheck` 子命令
 - [x] 全局工具把 `migrate`、`generate`、`healthcheck` 转发给应用：`silent-boot migrate up`、`silent-boot generate entity` 都能在应用目录里直接用
@@ -62,7 +62,7 @@
 5. [x] `trusted_proxies` 配置和真实 IP 解析（只采信可信代理的转发头）
 6. [x] 配置里的 `auth`、`rbac` 段（含 `[auth.oidc]`）
 7. [x] 双节点下角色变更 5 秒内生效（`rbac_version` 轮询 + 短 TTL 缓存）
-8. [x] 管理前端基座：Vue 3 + Vite + shadcn 风格（Tailwind CSS 变量）、登录页（密码 + OIDC 入口）、主布局、动态菜单（`sys_menu` 组树，空时回退内置菜单）、系统管理四页（用户/角色/菜单/组，含新建/编辑/删除/分配弹窗）；请求层带 Session Cookie、401 用 refresh 重试一次；Vite 开发服务器代理 `/api`（D5）。源码在 `examples/demo/web/`，构建产物 `web/dist/` 由 rust-embed 嵌入；脚手架模板同步在 `crates/silent-boot-cli/templates/app/web/`
+8. [x] 管理前端基座：Vue 3 + Vite + shadcn 风格（Tailwind CSS 变量）、登录页（密码 + OIDC 入口）、主布局、动态菜单（`sys_menu` 组树，空时回退内置菜单）、系统管理四页（用户/角色/菜单/组，含新建/编辑/删除/分配弹窗）；请求层带 Session Cookie、401 用 refresh 重试一次；Vite 开发服务器代理 `/api`（D5）。源码在脚手架模板 `crates/silent-boot-cli/templates/app/web/`，构建产物 `web/dist/` 由 rust-embed 嵌入
 9. [x] 集成测试：错误密码、锁定、过期、撤销、401 与 403；多副本令牌互通、版本失效；OIDC mock IdP 全流程
 10. [x] OIDC client（`oidc` feature）：授权码 + PKCE、发现文档缓存、ID Token 验签、自动建用户
 11. [x] 系统数据管理：字典类型/数据、参数的 CRUD，操作日志与登录日志查询，在线用户列表与强制下线（权限码 `system:dict:*`、`system:config:*`、`system:log:list`、`system:online:*`）；前端新增字典、参数、日志、在线用户四页
@@ -70,3 +70,13 @@
 12. [x] 通用数据管理（`data-admin` feature）：按库结构对业务表动态增删改查（`/api/data/*`，权限码 `system:data:*`），表结构由 sea-schema 发现、数据操作由 sea-query 动态语句执行；排除迁移跟踪表与全部系统表（用户/角色/组/日志等已有专用页）；有 `deleted_at` 列时软删除，审计列服务端写入；前端新增数据管理页（表列表 → 行列表 → 编辑弹窗）；表/列中文名来自数据库注释（迁移用 `commented_column`/`commented_table` helper：MySQL 写真实 COMMENT，SQLite/PostgreSQL 写 `-- 注释` 进建表 SQL 后解析读回），无注释回退字段名
 13. [x] JWT 访问令牌（`jwt` feature）：`[auth.jwt]` 配置（secret/issuer/audience），启用后 access token 签发为 JWT（HS256），refresh 仍用不透明令牌存库轮换；中间件先本地验签再查库确认未撤销（强制下线立即生效）；适合 App 等没有 Cookie 的客户端用 Bearer JWT 调用
 14. [x] 统一认证路径：Web Session 改签名 Cookie 存储（`SignedCookieStore`，HMAC 签名，密钥 `auth.session_secret`，未配时复用 JWT secret 或随机生成），中间件三条来源（Session user_id / JWT sub / 不透明令牌）汇聚到同一份权限快照，前两条不查令牌表；Session 与 JWT 都带 `rbac_version`，强制下线/重置密码递增版本后旧凭证立即失效
+
+## M3 代码生成（CLI）（已完成，分支 `feature/m3-codegen`，叠加在 M2 之上）
+完成标准见 `PLAN.md` §5。逐条对照：
+1. [x] `generate module` 生成代码带权限声明：每个 handler 加 `CurrentUser` 参数和首行 `user.require("<module>:<action>")`，写操作传 `&user.user_id` 给 service，审计字段写真实用户 ID
+2. [x] `generate module` 生成菜单 SQL（`menu-<module>.sql`：目录+菜单+按钮行，权限码与 handler 对齐）和前端页面（`web/src/views/<Module>View.vue`：表格+搜索+新建/编辑弹窗+删除）
+3. [x] `migrate generate --table <name>`：按表名生成 `create_<table>` 迁移骨架（主键 + 审计列 + `down` 删表，业务列留 TODO 占位），表名校验为合法 snake_case
+4. [x] `silent-boot check` 机检：dto 禁 `ActiveModel`、service 禁 HTTP 类型、api 禁 `Entity::`、业务 handler 必须有 `require` 声明（文件带 `// silent-boot: no-permission` 标记跳过）；有问题退出码 1
+5. [x] 模板可覆盖：生成器模板抽为 tera 文件（`src/cli/templates/*.tera`，编译进 crate），`--templates <dir>` 时同名文件覆盖内置模板
+6. [x] 对示例库 10 张表生成后 `cargo check` 通过；重复生成不破坏手改内容（本地验收：article + product + category/tag/order_item/customer/supplier/warehouse/shipment/review 共 10 张业务表走完 `migrate generate --table` → `migrate up` → `generate entity` → `generate module`，`cargo check`/`clippy` 干净，`silent-boot check` 33 文件无问题，重复生成全部 kept；验收产物未提交进仓库，demo 改为本地用 CLI 生成验证（见 docs/demo.md），CI 的 example 作业现场生成再验证）
+7. [x] "文章管理"从建表到联调端到端通过（本地验收：登录后 POST/GET/PUT/DELETE /api/articles 与 /api/products 均实测通过，审计字段写真实用户 ID，软删除后列表不返回）
