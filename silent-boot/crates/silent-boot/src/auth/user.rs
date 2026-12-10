@@ -57,19 +57,25 @@ impl CurrentUser {
     /// 数据范围换算成组集合：`None` 表示全部（不加过滤），
     /// `Some(集合)` 表示只看这些组，`Some(空集)` 表示仅本人（由 service 再按 `created_by` 过滤）。
     ///
-    /// 组树展开（本组及以下）需要查库，放在 service 层；这里只处理不需要查库的三种。
+    /// `data_scope = 4`（本组及以下）的子树在快照构建时已展开进 `group_ids`
+    /// （见 `AuthService::build_snapshot`），这里和自定义组（2）走同一分支。
     pub fn group_filter(&self) -> Option<BTreeSet<String>> {
         match self.data_scope {
             1 => None,
-            2 => Some(self.group_ids.clone()),
+            2 | 4 => Some(self.group_ids.clone()),
             3 => match &self.group_id {
                 Some(group) => Some(BTreeSet::from([group.clone()])),
                 None => Some(BTreeSet::new()),
             },
-            // 4 本组及以下：service 层展开子树后调用 `with_group_ids`。
-            5 => Some(BTreeSet::new()),
+            // 5 仅本人。
             _ => Some(BTreeSet::new()),
         }
+    }
+
+    /// 用展开后的组集合覆盖数据范围集合（service 层展开组子树后调用）。
+    pub fn with_group_ids(mut self, group_ids: BTreeSet<String>) -> Self {
+        self.group_ids = group_ids;
+        self
     }
 }
 
@@ -135,5 +141,11 @@ mod tests {
         u.data_scope = 2;
         u.group_ids = BTreeSet::from(["g2".to_owned()]);
         assert_eq!(u.group_filter(), Some(BTreeSet::from(["g2".to_owned()])));
+        // 4 本组及以下：子树已在快照构建时展开进 group_ids，走同一分支。
+        u.data_scope = 4;
+        assert_eq!(u.group_filter(), Some(BTreeSet::from(["g2".to_owned()])));
+        // with_group_ids 覆盖集合。
+        let u2 = u.clone().with_group_ids(BTreeSet::from(["g3".to_owned()]));
+        assert_eq!(u2.group_filter(), Some(BTreeSet::from(["g3".to_owned()])));
     }
 }

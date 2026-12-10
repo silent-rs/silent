@@ -508,6 +508,13 @@ impl AuthService {
         for link in user_groups {
             group_ids.insert(link.group_id);
         }
+        // 数据范围 4（本组及以下）：把主组子树展开进集合，group_filter 直接用。
+        if data_scope == 4
+            && let Some(main_group) = &user.group_id
+        {
+            let subtree = self.expand_group_tree(main_group).await?;
+            group_ids.extend(subtree);
+        }
         Ok(CurrentUser {
             user_id: user.id,
             username: user.username,

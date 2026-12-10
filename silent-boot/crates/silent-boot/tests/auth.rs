@@ -13,7 +13,9 @@ use silent::StatusCode;
 use silent::prelude::Route;
 use silent::testing::TestClient;
 use silent_boot::auth::CurrentUser;
-use silent_boot::auth::entity::{sys_menu, sys_role, sys_role_menu, sys_user, sys_user_role};
+use silent_boot::auth::entity::{
+    sys_group, sys_menu, sys_role, sys_role_menu, sys_user, sys_user_role,
+};
 use silent_boot::config::{AppConfig, AuthConfig, AutoApply, DatabaseConfig, MigrateConfig};
 use silent_boot::prelude::*;
 
@@ -1038,4 +1040,113 @@ async fn data_admin_crud_flow() {
         .send(app.router())
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN, "{}", res.text().await);
+}
+
+#[tokio::test]
+async fn data_scope_4_expands_group_subtree_in_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path()).await;
+    let db = app.state().db.db();
+    let now = chrono::Local::now().naive_local();
+    // 组树：总部 -> 研发部 -> 前端组；总部 -> 市场部。
+    let hq = scru128::new_string();
+    let rd = scru128::new_string();
+    let fe = scru128::new_string();
+    let mkt = scru128::new_string();
+    for (id, parent, name) in [
+        (&hq, None, "总部"),
+        (&rd, Some(&hq), "研发部"),
+        (&fe, Some(&rd), "前端组"),
+        (&mkt, Some(&hq), "市场部"),
+    ] {
+        sys_group::ActiveModel {
+            id: Set(id.clone()),
+            parent_id: Set(parent.cloned()),
+            name: Set(name.to_owned()),
+            sort: Set(0),
+            status: Set(1),
+            created_by: Set(None),
+            updated_by: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(db)
+        .await
+        .expect("insert group");
+    }
+    // 角色 data_scope=4（本组及以下）。
+    let role_id = scru128::new_string();
+    sys_role::ActiveModel {
+        id: Set(role_id.clone()),
+        name: Set("组长".to_owned()),
+        code: Set("leader".to_owned()),
+        sort: Set(0),
+        status: Set(1),
+        data_scope: Set(4),
+        remark: Set(None),
+        created_by: Set(None),
+        updated_by: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        deleted_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .expect("insert role");
+    // 用户主组为研发部，挂组长角色。
+    let user_id = scru128::new_string();
+    let hash = silent::prelude::argon2::make_password("leader-pass-123".to_owned()).expect("hash");
+    sys_user::ActiveModel {
+        id: Set(user_id.clone()),
+        group_id: Set(Some(rd.clone())),
+        username: Set("leader1".to_owned()),
+        nickname: Set(None),
+        email: Set(None),
+        phone: Set(None),
+        password_hash: Set(hash),
+        status: Set(1),
+        last_login_at: Set(None),
+        failed_attempts: Set(0),
+        locked_until: Set(None),
+        last_failed_at: Set(None),
+        created_by: Set(None),
+        updated_by: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        deleted_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .expect("insert user");
+    sys_user_role::ActiveModel {
+        user_id: Set(user_id.clone()),
+        role_id: Set(role_id),
+    }
+    .insert(db)
+    .await
+    .expect("assign role");
+    // 登录后快照的 group_filter 应包含研发部 + 前端组（子树），不含总部和市场部。
+    let (_, body) = login(&app, "leader1", "leader-pass-123").await;
+    let token = body["data"]["accessToken"]
+        .as_str()
+        .expect("access")
+        .to_owned();
+    let res = TestClient::get("/api/auth/me")
+        .header("authorization", format!("Bearer {token}"))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    // me 接口不返回 group_ids；直接查快照验证展开结果。
+    let service = app.state().auth_service().expect("auth service");
+    let snapshot = service
+        .load_user_snapshot(&user_id)
+        .await
+        .expect("snapshot");
+    assert_eq!(snapshot.data_scope, 4);
+    let filter = snapshot.group_filter().expect("scope 4 has filter");
+    assert!(filter.contains(&rd), "应包含本组: {filter:?}");
+    assert!(filter.contains(&fe), "应包含子组: {filter:?}");
+    assert!(!filter.contains(&hq), "不应包含父组: {filter:?}");
+    assert!(!filter.contains(&mkt), "不应包含兄弟组: {filter:?}");
 }
