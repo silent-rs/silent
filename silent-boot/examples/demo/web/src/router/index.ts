@@ -1,4 +1,4 @@
-import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
 const routes: RouteRecordRaw[] = [
@@ -64,9 +64,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 export const router = createRouter({
-  // Hash 模式：天工等嵌入式 webview 里 History 的 pushState 不会同步到地址栏，
-  // Hash 路由在 webview 和普通浏览器里都能正常显示 URL。
-  history: createWebHashHistory(),
+  history: createWebHistory(),
   routes,
 })
 
