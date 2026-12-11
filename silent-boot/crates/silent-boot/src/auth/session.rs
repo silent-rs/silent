@@ -129,21 +129,23 @@ impl SignedCookieStore {
     }
 }
 
-#[async_trait::async_trait]
 impl saysion::SessionStore for SignedCookieStore {
+    fn capabilities(&self) -> saysion::StoreCapabilities {
+        saysion::StoreCapabilities::CLIENT_SIDE
+    }
+
     async fn load_session(
         &self,
         cookie_value: String,
     ) -> saysion::Result<Option<saysion::Session>> {
-        use saysion::base64::Engine;
+        use base64::Engine;
         let Some((payload_b64, sig_b64)) = cookie_value.split_once('.') else {
             return Ok(None);
         };
-        let Ok(payload) = saysion::base64::engine::general_purpose::STANDARD.decode(payload_b64)
-        else {
+        let Ok(payload) = base64::engine::general_purpose::STANDARD.decode(payload_b64) else {
             return Ok(None);
         };
-        let Ok(sig) = saysion::base64::engine::general_purpose::STANDARD.decode(sig_b64) else {
+        let Ok(sig) = base64::engine::general_purpose::STANDARD.decode(sig_b64) else {
             return Ok(None);
         };
         // 常量时间比较签名。
@@ -166,14 +168,13 @@ impl saysion::SessionStore for SignedCookieStore {
     }
 
     async fn store_session(&self, session: saysion::Session) -> saysion::Result<Option<String>> {
-        use saysion::base64::Engine;
-        let payload = postcard::to_stdvec(&session)
-            .map_err(|e| anyhow::anyhow!("序列化 Session 失败：{e}"))?;
+        use base64::Engine;
+        let payload = postcard::to_stdvec(&session).map_err(saysion::SessionError::backend)?;
         let sig = self.sign(&payload);
         Ok(Some(format!(
             "{}.{}",
-            saysion::base64::engine::general_purpose::STANDARD.encode(payload),
-            saysion::base64::engine::general_purpose::STANDARD.encode(sig)
+            base64::engine::general_purpose::STANDARD.encode(payload),
+            base64::engine::general_purpose::STANDARD.encode(sig)
         )))
     }
 
