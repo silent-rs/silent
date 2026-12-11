@@ -58,13 +58,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # SeaORM 2.0 要求的最低版本，见 silent-boot/PLAN.md 的"技术选型"。
-      - name: Install Rust 1.94
-        run: rustup toolchain install 1.94 --profile minimal
+      - name: Install Rust 1.95
+        run: rustup toolchain install 1.95 --profile minimal
       - uses: Swatinem/rust-cache@v1
         with:
           workspaces: silent-boot
       - name: Check with the minimum supported Rust version
-        run: cargo +1.94 check --workspace --all-features --all-targets
+        run: cargo +1.95 check --workspace --all-features --all-targets
   # demo 不提交进仓库：作业里用 `silent-boot new` 现场生成，验证"生成出来就能跑"，也守着模板不腐化。
   # 生成与验证步骤见 silent-boot/docs/demo.md。
   example:
