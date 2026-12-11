@@ -65,6 +65,10 @@ pub struct AuthService {
     db: DatabaseConnection,
     tokens: TokenService,
     auth: AuthConfig,
+    /// 应用名（配置中心命名空间用）。
+    app_name: String,
+    /// 运行环境（配置中心 env 用）。
+    app_env: String,
     rbac: RbacConfig,
     /// 可信代理：解析后的 (网络地址, 前缀)。
     trusted_proxies: Vec<(IpAddr, u32)>,
@@ -215,6 +219,17 @@ pub struct ConfigPatch {
 impl AuthService {
     /// 用配置建服务。`db` 是默认连接。
     pub fn new(db: DatabaseConnection, auth: &AuthConfig, rbac: &RbacConfig) -> Self {
+        Self::with_app(db, auth, rbac, "app".to_owned(), "development".to_owned())
+    }
+
+    /// 带应用名和环境建服务（配置中心命名空间用）。
+    pub fn with_app(
+        db: DatabaseConnection,
+        auth: &AuthConfig,
+        rbac: &RbacConfig,
+        app_name: String,
+        app_env: String,
+    ) -> Self {
         let trusted_proxies = auth
             .trusted_proxies
             .iter()
@@ -233,6 +248,8 @@ impl AuthService {
             tokens
         };
         Self {
+            app_name,
+            app_env,
             tokens,
             db,
             auth: auth.clone(),
@@ -256,6 +273,16 @@ impl AuthService {
     /// 认证配置。
     pub fn config(&self) -> &AuthConfig {
         &self.auth
+    }
+
+    /// 应用名（配置中心命名空间）。
+    pub fn app_name(&self) -> &str {
+        &self.app_name
+    }
+
+    /// 运行环境名（配置中心 env）。
+    pub fn app_env(&self) -> &str {
+        &self.app_env
     }
 
     /// 解析真实客户端 IP。

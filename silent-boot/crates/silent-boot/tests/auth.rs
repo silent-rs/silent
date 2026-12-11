@@ -846,12 +846,18 @@ async fn dict_log_and_online_flow() {
         "{}",
         res.text().await
     );
-    // 参数管理已暂时去除：接口应 404。
+    // 参数管理（M4 恢复）：列表应可达，创建后能查到。
     let res = TestClient::get("/api/system/config")
         .header("authorization", &auth)
         .send(app.router())
         .await;
-    assert_eq!(res.status(), StatusCode::NOT_FOUND, "{}", res.text().await);
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await);
+    let res = TestClient::post("/api/system/config")
+        .header("authorization", &auth)
+        .json(&json!({ "configKey": "site.name", "configValue": "demo" }))
+        .send(app.router())
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await);
     // 日志查询：操作日志应能查到刚才的写操作，登录日志应有 kate 的成功记录。
     let res = TestClient::get("/api/system/log/operation?keyword=kate")
         .header("authorization", &auth)

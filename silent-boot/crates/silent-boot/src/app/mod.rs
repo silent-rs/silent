@@ -362,10 +362,12 @@ impl AppBuilder {
         // 没启用 auth feature 时整段不编译；启用了 feature 但配置关着时也不挂，保持 M1 行为。
         #[cfg(feature = "auth")]
         let auth_service = if config.auth.enabled {
-            let service = Arc::new(crate::auth::AuthService::new(
+            let service = Arc::new(crate::auth::AuthService::with_app(
                 db.db().clone(),
                 &config.auth,
                 &config.rbac,
+                config.app.name.clone(),
+                config.app.env.as_str().to_owned(),
             ));
             if let Err(e) = service.bootstrap_admin().await {
                 tracing::error!(error = %e, "引导默认管理员失败");
@@ -427,6 +429,8 @@ impl AppBuilder {
             auth_service.clone(),
             #[cfg(feature = "oidc")]
             oidc_client.clone(),
+            #[cfg(feature = "config-center")]
+            config_center.clone(),
         );
         let router = router.with_state(state.clone()).with_state(readiness);
         #[cfg(feature = "auth")]
@@ -460,6 +464,9 @@ fn assemble(
     dev_reload_script: Option<String>,
     #[cfg(feature = "auth")] auth_service: Option<Arc<crate::auth::AuthService>>,
     #[cfg(feature = "oidc")] oidc_client: Option<Arc<crate::auth::OidcClient>>,
+    #[cfg(feature = "config-center")] config_center: Option<
+        Arc<crate::config_center::ConfigCenter>,
+    >,
 ) -> Route {
     let mut root = Route::new_root().hook(TraceId).hook(Logger::new());
     if !config.cors.allowed_origins.is_empty() {
@@ -510,7 +517,13 @@ fn assemble(
     #[cfg(feature = "auth")]
     if let Some(service) = &auth_service {
         nodes.push(crate::auth::http::routes(service.clone()));
-        nodes.push(crate::auth::admin::routes(service.clone()));
+        #[cfg(feature = "config-center")]
+        nodes.push(crate::auth::admin::routes(
+            service.clone(),
+            config_center.clone(),
+        ));
+        #[cfg(not(feature = "config-center"))]
+        nodes.push(crate::auth::admin::routes(service.clone(), None));
     }
     #[cfg(feature = "data-admin")]
     if let Some(service) = &auth_service {
