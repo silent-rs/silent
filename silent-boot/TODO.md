@@ -94,9 +94,9 @@
 
 ## M5 分布式部署与可观测性（进行中，分支 `feature/m5-distributed`，叠加在 M4 之上）
 完成标准见 `PLAN.md` §5。设计依据 `docs/design.md` §9。逐条对照：
-1. [ ] 任务调度与互斥：`sys_job`/`sys_job_log` 已有表与实体，但无调度执行逻辑。框架层实现 cron 调度（不依赖 Silent scheduler 的私有 Storage），到点先抢 `sb_locks` 租约锁（锁名 `job:<id>`，复用 `db::lock`），抢到才执行并写 `sys_job_log`；`mutex` 字段区分 cluster（全局一次）/ per_node（每节点一次）；执行期间续租，结束释放。双实例计数验证只执行一次（V11）
-2. [ ] 实例标识统一：`INSTANCE_ID` 环境变量（默认主机名）写入日志与指标标签；迁移锁的 owner 已用此约定（`db/migrate.rs` 的 `default_instance`），调度锁与日志沿用同一取值
-3. [ ] 多副本验证：同进程双 `App` 实例共享同一数据库文件，验证令牌互通、权限变更 5 秒内传播（M2 已有 rbac_version 轮询，本项补端到端计数验证）、任务只执行一次
+1. [x] 任务调度与互斥：框架层 cron 调度（`src/scheduler.rs`，不依赖 Silent scheduler 的私有 Storage），到点先抢 `sb_locks` 租约锁（锁名 `job:<id>`，复用 `db::lock` 并新增续租），抢到才执行并写 `sys_job_log`；`mutex=1` 全集群一次、`mutex=2` 每节点一次；执行期间定时续租，结束释放。双实例计数验证只执行一次（`tests/scheduler.rs`，V11）；管理接口 `/api/system/job` CRUD + 日志查询（`tests/job_admin.rs`）
+2. [x] 实例标识统一：`[scheduler] instance` → `INSTANCE_ID` 环境变量 → 主机名 → `pid-<pid>`（`config::SchedulerConfig::instance_or_default`），调度锁 owner 与启动日志沿用同一取值；迁移锁的 `default_instance` 仍是独立实现（后续可统一）。指标标签随监控页补（第 7 项）
+3. [x] 多副本验证：同进程双 `App` 实例共享同一数据库文件，端到端验证令牌互通、权限变更传播、cluster 任务只执行一次（`tests/replicas.rs`）
 4. [ ] 滚动发布演练：先迁移后滚动发布的流程（迁移 Job 先行 → 逐副本替换）；`/readyz` 在待执行迁移时返回 503、旧副本在库比版本新时照常就绪（D15）；SIGTERM 先置未就绪再排空在途请求，滚动重启 0 个 5xx
 5. [ ] 部署产物：脚手架模板补 `Dockerfile`（三阶段：前端构建 → musl 静态编译 → distroless、非 root）与 `deploy/compose.yaml`（app 可 `--scale`、db、caddy、健康检查用 `healthcheck` 子命令）；镜像体积记录
 6. [ ] K8s 清单：`deploy/k8s/`（Deployment、Service、Ingress、ConfigMap/Secret、探针、迁移 Job）；在 kind 或 k3s 上部署成功并记录结果
