@@ -37,3 +37,11 @@ auto_apply = "never"
 
 # [log]
 # level = "info"               # 也接受过滤规则，例如 "debug,sea_orm=warn"
+# 定时任务调度（M5）。enabled = true 后框架按 sys_job 表的 cron 触发任务，
+# 处理函数在代码里用 AppBuilder::job 注册（名字对应 sys_job.handler）；
+# 多副本下靠租约锁保证同一任务只执行一次（mutex=1 全集群一次，2 每节点一次）。
+# [scheduler]
+# enabled = true
+# instance = ""            # 留空取 INSTANCE_ID 环境变量/主机名
+# scan_interval = "5s"
+# lease = "60s"
