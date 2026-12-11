@@ -198,7 +198,10 @@ async fn failed_reload_enters_failed_state_and_self_heals() {
     )
     .unwrap();
     let outcome = center.reload().await.expect("reload");
-    assert!(matches!(outcome, ReloadOutcome::Rejected { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, ReloadOutcome::Rejected { .. }),
+        "{outcome:?}"
+    );
     assert!(center.is_failed());
     assert_eq!(center.get().log.level, "info");
 
@@ -206,9 +209,7 @@ async fn failed_reload_enters_failed_state_and_self_heals() {
     let heal = {
         let center = center.clone();
         tokio::spawn(async move {
-            center
-                .run_self_heal(std::future::pending::<()>())
-                .await;
+            center.run_self_heal(std::future::pending::<()>()).await;
         })
     };
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;

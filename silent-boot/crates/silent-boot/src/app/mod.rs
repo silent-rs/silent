@@ -240,9 +240,7 @@ impl App {
         let heal_handle = self.config_center.as_ref().map(|center| {
             let center = center.clone();
             tokio::spawn(async move {
-                center
-                    .run_self_heal(std::future::pending::<()>())
-                    .await;
+                center.run_self_heal(std::future::pending::<()>()).await;
             })
         });
         let result = self.serve(listener, std::future::pending()).await;
