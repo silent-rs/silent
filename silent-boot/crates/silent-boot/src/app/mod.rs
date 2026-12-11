@@ -76,6 +76,8 @@ pub struct App {
     config: Arc<AppConfig>,
     state: AppState,
     router: Route,
+    /// 就绪检查（与路由里注入的是同一份）：关停时先置排空，`/readyz` 立刻 503。
+    readiness: Arc<Readiness>,
     #[cfg(feature = "openapi")]
     openapi_doc: Option<silent_openapi::openapi::OpenApi>,
     #[cfg(feature = "config-center")]
@@ -210,6 +212,10 @@ impl App {
     pub fn router(&self) -> &Route {
         &self.router
     }
+    /// 就绪检查句柄。关停排空时置位后 `/readyz` 返回 503。
+    pub fn readiness(&self) -> &Arc<Readiness> {
+        &self.readiness
+    }
 
     /// 按配置里的地址监听。端口写 0 时由系统分配，实际地址见 `TcpListener::local_addr`。
     pub async fn bind(&self) -> Result<TcpListener, BootError> {
@@ -300,7 +306,9 @@ impl App {
         tokio::select! {
             _ = server.serve(self.router) => {}
             _ = shutdown => {
-                tracing::info!("shutdown requested");
+                // 先置未就绪（负载均衡摘流量），再让 serve 排空在途请求。
+                self.readiness.mark_draining();
+                tracing::info!("shutdown requested, draining");
             }
         }
         Ok(())
@@ -524,7 +532,9 @@ impl AppBuilder {
             #[cfg(feature = "config-center")]
             config_center.clone(),
         );
-        let router = router.with_state(state.clone()).with_state(readiness);
+        let router = router
+            .with_state(state.clone())
+            .with_state(readiness.clone());
         #[cfg(feature = "auth")]
         let router = if let Some(service) = &auth_service {
             router.with_state(service.clone())
@@ -541,6 +551,7 @@ impl AppBuilder {
             config: state.config.clone(),
             state,
             router,
+            readiness,
             #[cfg(feature = "openapi")]
             openapi_doc,
             #[cfg(feature = "config-center")]

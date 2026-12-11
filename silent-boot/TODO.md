@@ -97,7 +97,7 @@
 1. [x] 任务调度与互斥：框架层 cron 调度（`src/scheduler.rs`，不依赖 Silent scheduler 的私有 Storage），到点先抢 `sb_locks` 租约锁（锁名 `job:<id>`，复用 `db::lock` 并新增续租），抢到才执行并写 `sys_job_log`；`mutex=1` 全集群一次、`mutex=2` 每节点一次；执行期间定时续租，结束释放。双实例计数验证只执行一次（`tests/scheduler.rs`，V11）；管理接口 `/api/system/job` CRUD + 日志查询（`tests/job_admin.rs`）
 2. [x] 实例标识统一：`[scheduler] instance` → `INSTANCE_ID` 环境变量 → 主机名 → `pid-<pid>`（`config::SchedulerConfig::instance_or_default`），调度锁 owner 与启动日志沿用同一取值；迁移锁的 `default_instance` 仍是独立实现（后续可统一）。指标标签随监控页补（第 7 项）
 3. [x] 多副本验证：同进程双 `App` 实例共享同一数据库文件，端到端验证令牌互通、权限变更传播、cluster 任务只执行一次（`tests/replicas.rs`）
-4. [ ] 滚动发布演练：先迁移后滚动发布的流程（迁移 Job 先行 → 逐副本替换）；`/readyz` 在待执行迁移时返回 503、旧副本在库比版本新时照常就绪（D15）；SIGTERM 先置未就绪再排空在途请求，滚动重启 0 个 5xx
+4. [x] 滚动发布演练：先迁移后滚动（迁移 Job 先行 → 逐副本替换）；`/readyz` 在待执行迁移时返回 503、旧副本在库比版本新时照常就绪（D15）；关停排空开关（`Readiness::mark_draining`，`App::serve` 收到 shutdown 时先置位再排空），SIGTERM 路径由 Silent `with_shutdown` 排空在途请求。演练测试 `tests/rolling.rs`；真实滚动重启 0 个 5xx 待部署产物（第 5/6 项）就绪后在 compose/kind 上实测
 5. [ ] 部署产物：脚手架模板补 `Dockerfile`（三阶段：前端构建 → musl 静态编译 → distroless、非 root）与 `deploy/compose.yaml`（app 可 `--scale`、db、caddy、健康检查用 `healthcheck` 子命令）；镜像体积记录
 6. [ ] K8s 清单：`deploy/k8s/`（Deployment、Service、Ingress、ConfigMap/Secret、探针、迁移 Job）；在 kind 或 k3s 上部署成功并记录结果
 7. [ ] 监控页：系统监控页面（在线用户已有，补定时任务列表/执行日志、服务监控）；指标走 Silent `metrics`，实例标签带 `INSTANCE_ID`
