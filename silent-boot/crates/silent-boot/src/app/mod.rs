@@ -80,6 +80,8 @@ pub struct App {
     openapi_doc: Option<silent_openapi::openapi::OpenApi>,
     #[cfg(feature = "config-center")]
     config_center: Option<Arc<crate::config_center::ConfigCenter>>,
+    #[cfg(feature = "scheduler")]
+    scheduler: Option<Arc<crate::scheduler::Scheduler>>,
 }
 
 /// handler 里用 `State<AppState>` 取到的共享状态。
@@ -102,6 +104,9 @@ pub struct AppState {
     dev_reload_script: Option<String>,
     #[cfg(feature = "auth")]
     auth_service: Option<Arc<crate::auth::AuthService>>,
+    /// 定时任务调度器。启用 `scheduler` feature 且 `[scheduler] enabled = true` 时有值。
+    #[cfg(feature = "scheduler")]
+    scheduler: Option<Arc<crate::scheduler::Scheduler>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -134,6 +139,11 @@ impl AppState {
     #[cfg(feature = "auth")]
     pub fn auth_service(&self) -> Option<&Arc<crate::auth::AuthService>> {
         self.auth_service.as_ref()
+    }
+    /// 定时任务调度器。启用 `scheduler` feature 且配置开启时有值，否则是 `None`。
+    #[cfg(feature = "scheduler")]
+    pub fn scheduler(&self) -> Option<&Arc<crate::scheduler::Scheduler>> {
+        self.scheduler.as_ref()
     }
 }
 
@@ -184,6 +194,11 @@ impl App {
     #[cfg(feature = "config-center")]
     pub fn config_center(&self) -> Option<&Arc<crate::config_center::ConfigCenter>> {
         self.config_center.as_ref()
+    }
+    /// 定时任务调度器。没启用 `scheduler` feature 或配置关着时是 `None`。
+    #[cfg(feature = "scheduler")]
+    pub fn scheduler(&self) -> Option<&Arc<crate::scheduler::Scheduler>> {
+        self.scheduler.as_ref()
     }
 
     /// 共享状态。
@@ -243,6 +258,14 @@ impl App {
                 center.run_self_heal(std::future::pending::<()>()).await;
             })
         });
+        // 定时任务调度：服务退出时先停调度（不再触发新任务），正在执行的任务靠租约锁自然收尾。
+        #[cfg(feature = "scheduler")]
+        let scheduler_handle = self.scheduler.as_ref().map(|scheduler| {
+            let scheduler = scheduler.clone();
+            tokio::spawn(async move {
+                scheduler.run(std::future::pending::<()>()).await;
+            })
+        });
         let result = self.serve(listener, std::future::pending()).await;
         #[cfg(feature = "config-center")]
         if let Some(handle) = poll_handle {
@@ -250,6 +273,10 @@ impl App {
         }
         #[cfg(feature = "config-center")]
         if let Some(handle) = heal_handle {
+            handle.abort();
+        }
+        #[cfg(feature = "scheduler")]
+        if let Some(handle) = scheduler_handle {
             handle.abort();
         }
         result
@@ -297,6 +324,8 @@ pub struct AppBuilder {
     config: AppConfig,
     migrators: Migrators,
     routes: Vec<Route>,
+    #[cfg(feature = "scheduler")]
+    job_registry: crate::scheduler::JobRegistry,
     #[cfg(feature = "openapi")]
     openapi: Option<silent_openapi::openapi::OpenApi>,
     assets: Option<Arc<dyn AssetSource>>,
@@ -309,6 +338,8 @@ impl AppBuilder {
             config,
             migrators: Migrators::default(),
             routes: Vec::new(),
+            #[cfg(feature = "scheduler")]
+            job_registry: crate::scheduler::JobRegistry::new(),
             #[cfg(feature = "openapi")]
             openapi: None,
             assets: None,
@@ -332,6 +363,18 @@ impl AppBuilder {
         self.routes.push(route);
         self
     }
+    /// 注册定时任务处理函数（`scheduler` feature）。`name` 对应 `sys_job.handler`，
+    /// 处理函数拿到 [`crate::scheduler::JobContext`] 干活，返回 `Err` 记失败日志。
+    /// 只有 `[scheduler] enabled = true` 时才会真正调度。
+    #[cfg(feature = "scheduler")]
+    pub fn job<F, Fut>(mut self, name: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(crate::scheduler::JobContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        self.job_registry = self.job_registry.register(name, handler);
+        self
+    }
 
     /// 提供 Swagger UI 和 `openapi.json`。挂载路径和开关见 `[openapi]`。
     #[cfg(feature = "openapi")]
@@ -352,6 +395,8 @@ impl AppBuilder {
             config,
             migrators,
             routes,
+            #[cfg(feature = "scheduler")]
+            job_registry,
             #[cfg(feature = "openapi")]
             openapi,
             assets,
@@ -427,6 +472,28 @@ impl AppBuilder {
         } else {
             None
         };
+        // 定时任务调度：启用时按配置建调度器，处理函数来自 AppBuilder::job 注册。
+        #[cfg(feature = "scheduler")]
+        let scheduler = if config.scheduler.enabled {
+            let scheduler_config = crate::scheduler::SchedulerConfig {
+                instance: config.scheduler.instance_or_default(),
+                scan_interval: config.scheduler.scan_interval.into(),
+                lock_timeout: config.scheduler.lock_timeout.into(),
+                lease: config.scheduler.lease.into(),
+            };
+            tracing::info!(
+                instance = %scheduler_config.instance,
+                handlers = ?job_registry.names(),
+                "scheduler enabled"
+            );
+            Some(Arc::new(crate::scheduler::Scheduler::new(
+                db.db().clone(),
+                job_registry,
+                scheduler_config,
+            )))
+        } else {
+            None
+        };
         let state = AppState {
             env: config.app.env,
             #[cfg(feature = "config-center")]
@@ -438,6 +505,8 @@ impl AppBuilder {
             dev_reload_script: dev_reload_script(),
             #[cfg(feature = "auth")]
             auth_service: auth_service.clone(),
+            #[cfg(feature = "scheduler")]
+            scheduler: scheduler.clone(),
         };
         #[cfg(feature = "openapi")]
         let openapi_doc = openapi.clone();
@@ -476,6 +545,8 @@ impl AppBuilder {
             openapi_doc,
             #[cfg(feature = "config-center")]
             config_center,
+            #[cfg(feature = "scheduler")]
+            scheduler,
         })
     }
 }

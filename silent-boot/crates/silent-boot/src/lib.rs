@@ -6,7 +6,8 @@
 //! - [`db`]：连接管理与迁移，迁移是数据库结构的唯一事实来源；
 //! - [`web`]：统一响应与错误、带校验的提取器、分页、静态资源、运维端点；
 //! - [`auth`]：认证与 RBAC（`auth` feature），含 OIDC client（`oidc` feature）；
-//! - [`cli`]：应用二进制里的子命令，`migrate`、`healthcheck`、`generate`。
+//! - [`cli`]：应用二进制里的子命令，`migrate`、`healthcheck`、`generate`；
+//! - [`scheduler`]：定时任务调度（`scheduler` feature），读 `sys_job` 按 cron 触发并互斥执行。
 //!
 //! 应用的入口只有一句 [`run`]。最常用的类型在 [`prelude`] 里。
 //! 规划见仓库根目录的 `PLAN.md`，技术方案见 `docs/design.md`。
@@ -23,6 +24,8 @@ pub mod data_admin;
 pub mod db;
 pub mod logging;
 pub mod prelude;
+#[cfg(feature = "scheduler")]
+pub mod scheduler;
 pub mod web;
 
 #[cfg(feature = "cli")]

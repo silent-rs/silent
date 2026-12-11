@@ -4,8 +4,8 @@ pub mod sys_config;
 pub mod sys_dict_data;
 pub mod sys_dict_type;
 pub mod sys_group;
-pub mod sys_job;
-pub mod sys_job_log;
+/// 定时任务表实体已移到 [`crate::db::entity`]（不依赖 `auth` feature），这里重导出保持旧路径可用。
+pub use crate::db::entity::{sys_job, sys_job_log};
 pub mod sys_login_log;
 pub mod sys_menu;
 pub mod sys_operation_log;
