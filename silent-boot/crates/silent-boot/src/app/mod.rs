@@ -76,6 +76,8 @@ pub struct App {
     config: Arc<AppConfig>,
     state: AppState,
     router: Route,
+    #[cfg(feature = "openapi")]
+    openapi_doc: Option<silent_openapi::openapi::OpenApi>,
     #[cfg(feature = "config-center")]
     config_center: Option<Arc<crate::config_center::ConfigCenter>>,
 }
@@ -167,6 +169,15 @@ impl App {
     /// 配置。启用 `config-center` 时返回当前生效的热更新配置。
     pub fn config(&self) -> Arc<AppConfig> {
         self.state.current_config()
+    }
+
+    /// 导出 OpenAPI 文档 JSON（供 `generate openapi-types` 生成前端类型）。
+    /// 没传 `.openapi(doc)` 时返回 `None`。
+    #[cfg(feature = "openapi")]
+    pub fn openapi_json(&self) -> Option<String> {
+        self.openapi_doc
+            .as_ref()
+            .map(|doc| serde_json::to_string_pretty(doc).unwrap_or_default())
     }
 
     /// 配置中心句柄。没启用 `config-center` 时是 `None`。
@@ -418,6 +429,8 @@ impl AppBuilder {
             #[cfg(feature = "auth")]
             auth_service: auth_service.clone(),
         };
+        #[cfg(feature = "openapi")]
+        let openapi_doc = openapi.clone();
         let router = assemble(
             &config,
             #[cfg(feature = "openapi")]
@@ -449,6 +462,8 @@ impl AppBuilder {
             config: state.config.clone(),
             state,
             router,
+            #[cfg(feature = "openapi")]
+            openapi_doc,
             #[cfg(feature = "config-center")]
             config_center,
         })

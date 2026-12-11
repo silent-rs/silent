@@ -35,7 +35,7 @@ data-admin = ["auth", "codegen"]
 config-center = ["dep:arc-swap", "dep:reqwest"]
 # `generate entity`：sea-orm-codegen 和库结构发现。只在开发时需要，默认不开。
 # 体积数据见 docs/m0-verification.md 的 V17。
-codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx", "dep:tera"]
+codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx", "dep:tera", "dep:reqwest"]
 
 [dependencies]
 silent.workspace = true

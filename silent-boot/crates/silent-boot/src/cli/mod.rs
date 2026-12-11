@@ -19,6 +19,8 @@ pub mod repair;
 pub mod generate;
 #[cfg(feature = "codegen")]
 pub mod module;
+#[cfg(feature = "codegen")]
+pub mod openapi_types;
 
 use std::ffi::OsString;
 use std::io;
@@ -214,6 +216,22 @@ pub enum Generate {
         /// 覆盖配置里的数据库地址。
         #[arg(long, value_name = "URL")]
         database_url: Option<String>,
+    },
+    /// 从运行中的服务拉 OpenAPI 文档，生成前端 TS 类型（web/src/api/schema.d.ts）。
+    /// 前提：服务已启动且 [openapi] 已启用。
+    OpenapiTypes {
+        /// 服务地址，例如 `http://127.0.0.1:8080`。不写时取配置里的 `server.listen`。
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// openapi.json 写到哪个文件（相对于应用根目录）。默认 `web/openapi.json`。
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// TS 类型写到哪个文件（相对于应用根目录）。默认 `web/src/api/schema.d.ts`。
+        #[arg(long = "types-output", value_name = "FILE")]
+        types_output: Option<PathBuf>,
+        /// 只打印将要拉的地址，不写文件、不调前端工具。
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 按一张表生成 dto、service、api 三个文件，并登记到 `src/api/mod.rs` 等文件里。
     /// 前提：迁移已经执行，实体已经生成。
@@ -642,6 +660,35 @@ pub async fn dispatch<W: io::Write>(
                 )?;
             }
         }
+        #[cfg(feature = "codegen")]
+        Command::Generate {
+            action:
+                Generate::OpenapiTypes {
+                    url,
+                    output,
+                    types_output,
+                    dry_run,
+                },
+        } => {
+            let options = openapi_types::OpenapiTypesOptions {
+                url,
+                output,
+                types_output,
+                dry_run,
+            };
+            let generated = openapi_types::generate_openapi_types(&ctx.root, &options).await?;
+            if dry_run {
+                writeln!(out, "would fetch {}", generated.source_url)?;
+            } else {
+                writeln!(
+                    out,
+                    "wrote {} and {} (from {})",
+                    generated.json_file.display(),
+                    generated.types_file.display(),
+                    generated.source_url
+                )?;
+            }
+        }
     }
     Ok(())
 }
@@ -653,6 +700,16 @@ fn self_listen(config: &AppConfig) -> Option<std::net::SocketAddr> {
         addr.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     }
     Some(addr)
+}
+
+#[cfg(feature = "codegen")]
+impl From<openapi_types::OpenapiTypesError> for CommandError {
+    fn from(err: openapi_types::OpenapiTypesError) -> Self {
+        match err {
+            openapi_types::OpenapiTypesError::Io { source, .. } => CommandError::Io(source),
+            other => CommandError::Failed(other.to_string()),
+        }
+    }
 }
 
 impl From<daemon::DaemonError> for CommandError {
