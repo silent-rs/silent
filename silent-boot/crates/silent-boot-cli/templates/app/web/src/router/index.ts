@@ -60,6 +60,18 @@ const routes: RouteRecordRaw[] = [
         meta: { perm: 'system:online:list' },
       },
       {
+        path: 'system/config',
+        name: 'system-config',
+        component: () => import('@/views/system/ConfigView.vue'),
+        meta: { perm: 'system:config:list' },
+      },
+      {
+        path: 'system/config-center',
+        name: 'system-config-center',
+        component: () => import('@/views/system/ConfigCenterView.vue'),
+        meta: { perm: 'system:config-center:list' },
+      },
+      {
         path: 'system/data',
         name: 'system-data',
         component: () => import('@/views/system/DataView.vue'),
