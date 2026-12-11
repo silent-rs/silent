@@ -1,6 +1,6 @@
 # silent-boot · 总体规划
 
-> 状态：**已确认，M0 验证完成，M1 完成（草稿 PR #236，CI 通过）** ｜ 编写日期：2026-11-25
+> 状态：**已确认，M0–M4 完成（PR #236 框架主线，#239/#242/#244 已合并），M5 进行中** ｜ 编写日期：2026-11-25
 > 技术方案：[design.md](docs/design.md) ｜ 验证记录：[m0-verification.md](docs/m0-verification.md) ｜ 任务清单：[TODO.md](TODO.md)
 >
 > silent-boot 是基于 Silent 的全栈快速开发框架。它先放在 Silent 仓库里，以嵌套 workspace 的形式开发：目录 `silent-boot/`，有自己的 `Cargo.toml` 和锁文件，不进外层 workspace。是否拆成独立仓库，M1 之后再决定。
@@ -14,6 +14,7 @@
 > v0.8 变更：数据库能力全部交给 SeaORM（D14），框架只用 SQLite 做自动化测试；M0 的验证项全部有结论，转入 M1。
 > v0.9 变更：M1 完成。启动器、配置、统一响应与错误、迁移子命令、`new`、`dev`、`generate module` 的第一步都落地，逐条对照在 `docs/m1-verification.md`；D15 记下滚动发布时对待执行迁移的定义。
 > v0.10 变更：`dev` 在终端里是分栏面板（左边重启、执行迁移、回退迁移、看迁移状态，右边日志），`--plain` 换回直接打印；`migrate down --steps N` 落地（只回退应用迁移，只在开发环境可用）。M4 的“`dev` 增强”里浏览器刷新、错误覆盖层、面板已在 M1 之后做掉，剩下 OpenAPI 到 TS 类型同步。
+> v0.11 变更：M2（认证与 RBAC，含 OIDC client）、M3（代码生成 CLI）、M4（配置中心与开发体验，PR #244）完成并合并到 `feature/fullstack-framework`；框架分支已 rebase 到 `main` v2.16.3，saysion 适配 0.5，MSRV 同步为 1.95。M5（分布式部署与可观测性）在 `feature/m5-distributed` 上启动。
 
 ## 1. 背景与定位
 
@@ -84,10 +85,10 @@
 | 领域 | 选型 | 依据与备注 |
 |---|---|---|
 | Web | Silent `2.16`（crates.io 版本，MSRV 1.85） | features：`server` `static` `security` `scheduler` `template` `tower-compat` `metrics`；测试用 `test` |
-| ORM 与迁移 | SeaORM `2.0`、sea-orm-migration `2.0`；实体生成调用 `sea-orm-codegen` 与 `sea-schema`（sea-orm-cli 用的同一套库） | 2.0.0 发布于 2026-07-19；SQLx 0.9、SeaQuery 1.0；**rust-version 1.94**；`sea-orm-codegen` 须与 SeaORM 同版本（sea-orm-cli 用 `=` 锁版） |
+| ORM 与迁移 | SeaORM `2.0`、sea-orm-migration `2.0`；实体生成调用 `sea-orm-codegen` 与 `sea-schema`（sea-orm-cli 用的同一套库） | 2.0.0 发布于 2026-07-19；SQLx 0.9、SeaQuery 1.0；**rust-version 1.95**（2026-12 rebase 到 main 后同步，saysion 0.5 要求 1.95）；`sea-orm-codegen` 须与 SeaORM 同版本（sea-orm-cli 用 `=` 锁版） |
 | 数据库 | 交给 SeaORM：SQLite（默认），MySQL、PostgreSQL 通过 feature 选择 | 框架自己只用 SQLite 做自动化测试；其它数据库由 SeaORM 负责，框架只保证带对应 feature 时能编译（D14） |
 | 命令行 | clap 4 | 全局工具很薄；迁移与代码生成命令在应用的依赖图里执行 |
-| 工具链 | Rust edition 2024，MSRV 1.94（受 SeaORM 约束） | 本机 1.100 满足 |
+| 工具链 | Rust edition 2024，MSRV 1.95（受 SeaORM 与 saysion 0.5 约束） | 本机 1.100 满足 |
 | ID 与时间 | scru128 4；chrono 0.4（`Local::now().naive_local()`） | 见风险 R3 |
 | 校验 | validator 0.21 | DTO 入参校验 |
 | 热替换与文件监听 | arc-swap 1.9、notify 9.0 | 配置、模板、权限缓存；`dev` 监听源码 |
@@ -136,7 +137,7 @@
 | # | 风险 | 影响 | 应对 |
 |---|---|---|---|
 | R1 | SeaORM 2.0 发布仅 4 个月，API 与生态仍在变化 | 生成的模板与查询代码需要跟随调整 | 锁定 minor 版本；生成代码只用稳定 API（find、paginate、insert、update、delete）；升级列入例行维护 |
-| R2 | MSRV 因 SeaORM 升到 1.94 | 旧工具链无法编译 | 文档明示；CI 用 stable 与 1.94 双工具链 |
+| R2 | MSRV 因 SeaORM 升到 1.94 | 旧工具链无法编译 | 文档明示；CI 用 stable 与 1.95 双工具链 |
 | R3 | chrono 被标记为 unmaintained（RUSTSEC-2026-0543） | 后续可能被迫迁移 | 时间类型集中在 `silent_boot::types` 的别名里，业务代码不直接依赖 chrono 的具体类型 |
 | R4 | Silent handler 的错误类型固定为 `SilentError` | 业务码只能以 JSON 字符串携带 | 框架封装 `AppError` 到 `SilentError` 的转换；向上游提议可携带任意 payload（design.md §15） |
 | R5 | Silent 路由树在启动时冻结 | 无法运行时增删路由，代码热补丁受限 | 代码热补丁定为实验特性；`dev` 采用进程重启 |
