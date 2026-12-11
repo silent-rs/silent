@@ -122,7 +122,7 @@ fn migrate_is_forwarded_from_a_nested_directory_with_its_arguments() {
     );
     assert!(up.status.success(), "{}\n{}", stdout(&up), stderr(&up));
     assert!(
-        stdout(&up).contains("framework: 2 applied"),
+        stdout(&up).contains("framework: 3 applied"),
         "{}",
         stdout(&up)
     );
