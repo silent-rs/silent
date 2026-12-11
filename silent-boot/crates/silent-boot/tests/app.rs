@@ -493,7 +493,7 @@ async fn v22_readiness_reports_pending_migrations_until_they_run() {
     assert_eq!(
         json["data"]["reasons"],
         serde_json::json!([
-            "framework migrations pending: 3",
+            "framework migrations pending: 2",
             "app migrations pending: 2"
         ])
     );

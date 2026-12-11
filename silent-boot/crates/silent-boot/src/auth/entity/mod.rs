@@ -1,7 +1,6 @@
 //! `sys_*` 系统表实体。由框架迁移创建，字段与迁移保持一致；不要用 `generate entity` 覆盖。
 pub mod rbac_version;
 pub mod sys_config;
-pub mod sys_config_snapshot;
 pub mod sys_dict_data;
 pub mod sys_dict_type;
 pub mod sys_group;

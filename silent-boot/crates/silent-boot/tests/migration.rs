@@ -387,7 +387,7 @@ async fn down_reverts_the_last_applied_app_migrations_and_never_touches_the_fram
     );
     assert_eq!(
         scalar(&db, "SELECT COUNT(*) AS c FROM sb_migrations").await,
-        3
+        2
     );
 
     // 回退之后 `migrate up` 会重新执行；只回退一条时另一条留着。

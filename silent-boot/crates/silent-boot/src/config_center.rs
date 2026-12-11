@@ -6,21 +6,18 @@
 //! 3. 环境变量 `APP__…`；
 //! 4. 配置中心 Provider（可选，`[config_center]` 段开启）。
 //!
-//! Provider 只负责“远端那一份配置是什么、版本是多少”，合并、校验、热替换由
-//! [`ConfigCenter`] 统一做：拉到新快照 → 反序列化 + 校验 → 通过才原子替换；
-//! 校验失败保留旧配置并告警。不可热更新的项（监听地址、数据库地址等）
-//! 变化时只告警“需重启生效”，不替换。
+//! 配置不落库：文件和环境变量本身就是配置源，改完用 `bin reload`
+//! （发 SIGHUP）触发进程内重读，校验通过才原子替换；校验失败保留旧配置。
+//! 不可热更新的项（监听地址、数据库地址等）变化时只告警“需重启生效”。
 //!
-//! 内置 Provider：
+//! Provider 只负责“远端那一份配置是什么”：
 //! - `none`：不接配置中心，只用文件与环境变量（默认）；
-//! - `builtin`：快照存数据库 `sys_config_snapshot` 表，带版本号与发布记录；
-//! - `file`：监听本地配置文件变化（开发用），改文件即热更新；
+//! - `file`：读本地配置文件（开发用），`bin reload` 时重读；
 //! - `http`：从 HTTP 接口拉配置快照（对接任意配置服务，如 Nacos 的 HTTP API、
-//!   自建配置服务），轮询版本号。
+//!   自建配置服务），`bin reload` 时拉取。
 //!
 //! etcd/Nacos 的原生客户端留待后续按需加 Provider 实现，trait 不变。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AppConfig, ConfigError};
 
-/// 一份远端配置快照。
+/// 一份远端配置快照（不落库，只在内存里流转）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigSnapshot {
     /// 命名空间（应用名）。
@@ -45,7 +42,7 @@ pub struct ConfigSnapshot {
     pub format: ConfigFormat,
     /// 配置内容原文（TOML）。
     pub content: String,
-    /// 内容校验和（SHA-256 十六进制），相同则忽略。
+    /// 内容校验和，只做“内容变没变”的判断。
     pub checksum: String,
     /// 发布时间。
     pub released_at: NaiveDateTime,
@@ -118,17 +115,9 @@ pub enum ConfigCenterError {
     /// 合并后的配置校验不通过。
     #[error("配置校验失败：{0}")]
     Invalid(#[from] ConfigError),
-    /// 本地缓存读写失败。
-    #[error("读写本地缓存 {path} 失败：{source}")]
-    Cache {
-        /// 缓存文件路径。
-        path: PathBuf,
-        /// 文件系统错误。
-        source: std::io::Error,
-    },
 }
 
-/// 配置来源。`version` 轻量轮询，`fetch` 版本变化时拉全量。
+/// 配置来源。`fetch` 拉全量快照，`version` 只比版本号。
 #[async_trait]
 pub trait ConfigProvider: Send + Sync {
     /// 当前远端版本号。没有配置时返回 0。
@@ -139,12 +128,12 @@ pub trait ConfigProvider: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
-/// 一次热更新的结果。
+/// 一次重读的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReloadOutcome {
-    /// 没有新版本，跳过。
+    /// 没有变化，跳过。
     Unchanged,
-    /// 已替换为新版本。
+    /// 已替换为新配置。
     Reloaded {
         /// 新版本号。
         version: u64,
@@ -170,22 +159,22 @@ pub enum ReloadOutcome {
 /// 不可热更新的顶层键：变了要重启才生效。
 const RESTART_KEYS: &[&str] = &["server", "database"];
 
-/// 配置中心句柄：持有当前生效配置、Provider、本地缓存与轮询状态。
+/// 配置中心句柄：持有当前生效配置、Provider 与重读状态。
+///
+/// 配置不落库：启动时用文件 + 环境变量建基础配置，`reload()` 时
+/// 重新读文件 + 环境变量（Provider 为 `file`/`http` 时再叠加远端快照），
+/// 校验通过才原子替换。
 pub struct ConfigCenter {
     /// 当前生效配置（原子替换，handler 读到的是整份一致的快照）。
     current: ArcSwap<AppConfig>,
     /// 配置来源。
     provider: Arc<dyn ConfigProvider>,
-    /// 本地缓存文件（远端不可达时用它启动）。
-    cache_path: Option<PathBuf>,
+    /// 应用根目录（重读文件时用）。
+    app_root: PathBuf,
     /// 已知版本号。
     known_version: std::sync::Mutex<u64>,
-    /// 最近一次发布失败的原因（管理页展示）。
+    /// 最近一次重读失败的原因（管理页展示）。
     last_error: std::sync::Mutex<Option<String>>,
-    /// 基础配置（文件 + 环境变量合并后的值），远端快照在其上叠加。
-    base: AppConfig,
-    /// 基础配置的 TOML 值，合并远端快照时用。
-    base_value: toml::Value,
 }
 
 impl std::fmt::Debug for ConfigCenter {
@@ -201,26 +190,15 @@ impl std::fmt::Debug for ConfigCenter {
 }
 
 impl ConfigCenter {
-    /// 用基础配置和 Provider 建配置中心。`cache_path` 有值时启动先读本地缓存兜底。
-    pub fn new(
-        base: AppConfig,
-        provider: Arc<dyn ConfigProvider>,
-        cache_path: Option<PathBuf>,
-    ) -> Result<Self, ConfigCenterError> {
-        let base_value = toml::Value::try_from(&base).map_err(|source| {
-            ConfigCenterError::Invalid(ConfigError::Invalid(format!(
-                "基础配置序列化失败：{source}"
-            )))
-        })?;
-        Ok(Self {
-            current: ArcSwap::from_pointee(base.clone()),
+    /// 用基础配置、Provider 和应用根目录建配置中心。
+    pub fn new(base: AppConfig, provider: Arc<dyn ConfigProvider>, app_root: PathBuf) -> Self {
+        Self {
+            current: ArcSwap::from_pointee(base),
             provider,
-            cache_path,
+            app_root,
             known_version: std::sync::Mutex::new(0),
             last_error: std::sync::Mutex::new(None),
-            base,
-            base_value,
-        })
+        }
     }
 
     /// 当前生效配置。
@@ -233,7 +211,7 @@ impl ConfigCenter {
         *self.known_version.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 最近一次发布失败的原因。
+    /// 最近一次重读失败的原因。
     pub fn last_error(&self) -> Option<String> {
         self.last_error
             .lock()
@@ -247,7 +225,6 @@ impl ConfigCenter {
     }
 
     /// 启动时拉一次远端配置：有快照就合并替换，没有就用基础配置。
-    /// 远端不可达时读本地缓存；缓存也没有就用基础配置。
     pub async fn init(&self) -> Result<(), ConfigCenterError> {
         match self.provider.fetch().await {
             Ok(Some(snapshot)) => {
@@ -256,62 +233,34 @@ impl ConfigCenter {
             }
             Ok(None) => Ok(()),
             Err(e) => {
-                tracing::warn!(error = %e, "配置中心不可达，尝试本地缓存");
-                if let Some(path) = &self.cache_path
-                    && let Ok(Some(cached)) = read_cache(path)
-                {
-                    if let Err(e) = self.apply_snapshot(&cached) {
-                        tracing::warn!(error = %e, "本地缓存不可用，使用基础配置");
-                    }
-                    return Ok(());
-                }
+                tracing::warn!(error = %e, "配置中心不可达，使用基础配置");
                 Ok(())
             }
         }
     }
 
-    /// 轮询一次：版本变了才拉全量并尝试替换。
-    pub async fn poll_once(&self) -> Result<ReloadOutcome, ConfigCenterError> {
-        let remote = self.provider.version().await?;
-        if remote == self.version() {
-            return Ok(ReloadOutcome::Unchanged);
-        }
-        let Some(snapshot) = self.provider.fetch().await? else {
-            return Ok(ReloadOutcome::Unchanged);
-        };
-        self.apply_snapshot(&snapshot)
-    }
-
-    /// 后台轮询循环，直到 `shutdown` 完成。
-    pub async fn run_polling(
-        &self,
-        interval: Duration,
-        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-    ) {
-        let mut tick = tokio::time::interval(interval);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        tokio::pin!(shutdown);
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {
-                    match self.poll_once().await {
-                        Ok(ReloadOutcome::Reloaded { version, changed_keys }) => {
-                            tracing::info!(version, keys = ?changed_keys, "配置已热更新");
-                        }
-                        Ok(ReloadOutcome::Rejected { version, reason }) => {
-                            tracing::warn!(version, %reason, "配置发布被拒绝，保留旧配置");
-                        }
-                        Ok(ReloadOutcome::RestartRequired { version, keys }) => {
-                            tracing::warn!(version, keys = ?keys, "配置有不可热更新项变化，需重启生效");
-                        }
-                        Ok(ReloadOutcome::Unchanged) => {}
-                        Err(e) => {
-                            tracing::warn!(error = %e, "配置中心轮询失败");
-                        }
-                    }
-                }
-                _ = &mut shutdown => break,
+    /// 重读一次：重新读文件 + 环境变量，Provider 为 file/http 时再叠加远端快照。
+    ///
+    /// 由 `bin reload`（SIGHUP）触发，也可直接调用。校验失败保留旧配置。
+    pub async fn reload(&self) -> Result<ReloadOutcome, ConfigCenterError> {
+        // 重新读文件 + 环境变量作为基础。读不到/校验不过：保留旧配置，记为 Rejected。
+        let vars: Vec<(String, String)> = std::env::vars().collect();
+        let base = match AppConfig::load_from(&self.app_root, vars) {
+            Ok(base) => base,
+            Err(e) => {
+                let reason = e.to_string();
+                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.clone());
+                return Ok(ReloadOutcome::Rejected {
+                    version: self.version(),
+                    reason,
+                });
             }
+        };
+        // Provider 有远端快照时叠加在基础上。
+        let snapshot = self.provider.fetch().await?;
+        match snapshot {
+            Some(snapshot) => self.apply_snapshot_on(&base, &snapshot),
+            None => self.apply_config(base, 0),
         }
     }
 
@@ -320,22 +269,49 @@ impl ConfigCenter {
         &self,
         snapshot: &ConfigSnapshot,
     ) -> Result<ReloadOutcome, ConfigCenterError> {
+        let base = self.current.load_full();
+        self.apply_snapshot_on(&base, snapshot)
+    }
+
+    fn apply_snapshot_on(
+        &self,
+        base: &AppConfig,
+        snapshot: &ConfigSnapshot,
+    ) -> Result<ReloadOutcome, ConfigCenterError> {
         let remote_value = snapshot.parse_value()?;
-        let mut merged = self.base_value.clone();
+        let mut merged = toml::Value::try_from(base).map_err(|source| {
+            ConfigCenterError::Invalid(ConfigError::Invalid(format!(
+                "基础配置序列化失败：{source}"
+            )))
+        })?;
         merge_toml(&mut merged, remote_value);
         let next: AppConfig = merged
             .try_into()
             .map_err(|source| ConfigCenterError::Invalid(ConfigError::Parse { source }))?;
         // 环境以基础配置为准，远端快照改不了 env（与文件加载一致）。
         let mut next = next;
-        next.app.env = self.base.app.env;
+        next.app.env = base.app.env;
+        self.replace_if_valid(next, snapshot.version)
+    }
+
+    /// 直接用一份完整配置替换（reload 重读文件时用）。
+    fn apply_config(
+        &self,
+        next: AppConfig,
+        version: u64,
+    ) -> Result<ReloadOutcome, ConfigCenterError> {
+        self.replace_if_valid(next, version)
+    }
+
+    fn replace_if_valid(
+        &self,
+        next: AppConfig,
+        version: u64,
+    ) -> Result<ReloadOutcome, ConfigCenterError> {
         if let Err(e) = next.validate() {
             let reason = e.to_string();
             *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.clone());
-            return Ok(ReloadOutcome::Rejected {
-                version: snapshot.version,
-                reason,
-            });
+            return Ok(ReloadOutcome::Rejected { version, reason });
         }
         let current = self.current.load_full();
         let changed = changed_top_keys(&current, &next);
@@ -345,28 +321,62 @@ impl ConfigCenter {
             .cloned()
             .collect();
         if !restart.is_empty() {
-            *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.version;
+            *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = version;
             return Ok(ReloadOutcome::RestartRequired {
-                version: snapshot.version,
+                version,
                 keys: restart,
             });
         }
         if changed.is_empty() {
-            *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.version;
+            *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = version;
             return Ok(ReloadOutcome::Unchanged);
         }
         self.current.store(Arc::new(next));
-        *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.version;
+        *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = version;
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if let Some(path) = &self.cache_path
-            && let Err(e) = write_cache(path, snapshot)
-        {
-            tracing::warn!(error = %e, "写本地配置缓存失败");
-        }
         Ok(ReloadOutcome::Reloaded {
-            version: snapshot.version,
+            version,
             changed_keys: changed,
         })
+    }
+
+    /// 监听 SIGHUP（Unix）：收到就重读配置。进程退出时随 `shutdown` 一起停。
+    #[cfg(unix)]
+    pub async fn run_reload_listener(
+        &self,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut hup = match signal(SignalKind::hangup()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "安装 SIGHUP 处理失败，reload 不可用");
+                return;
+            }
+        };
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                _ = hup.recv() => {
+                    match self.reload().await {
+                        Ok(ReloadOutcome::Reloaded { version, changed_keys }) => {
+                            tracing::info!(version, keys = ?changed_keys, "配置已重读");
+                        }
+                        Ok(ReloadOutcome::Rejected { version, reason }) => {
+                            tracing::warn!(version, %reason, "配置重读被拒绝，保留旧配置");
+                        }
+                        Ok(ReloadOutcome::RestartRequired { version, keys }) => {
+                            tracing::warn!(version, keys = ?keys, "配置有不可热更新项变化，需重启生效");
+                        }
+                        Ok(ReloadOutcome::Unchanged) => {}
+                        Err(e) => {
+                            tracing::warn!(error = %e, "配置重读失败");
+                        }
+                    }
+                }
+                _ = &mut shutdown => break,
+            }
+        }
     }
 }
 
@@ -401,49 +411,6 @@ fn changed_top_keys(a: &AppConfig, b: &AppConfig) -> Vec<String> {
         .collect();
     keys.sort();
     keys
-}
-
-/// 把快照写成本地缓存（TOML 文件）。
-pub fn write_cache(path: &Path, snapshot: &ConfigSnapshot) -> Result<(), ConfigCenterError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| ConfigCenterError::Cache {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    let text = toml::to_string(snapshot).map_err(|e| ConfigCenterError::Cache {
-        path: path.to_path_buf(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()),
-    })?;
-    std::fs::write(path, text).map_err(|source| ConfigCenterError::Cache {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-/// 读本地缓存。文件不存在返回 `None`。
-pub fn read_cache(path: &Path) -> Result<Option<ConfigSnapshot>, ConfigCenterError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(ConfigCenterError::Cache {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    toml::from_str(&text)
-        .map(Some)
-        .map_err(|e| ConfigCenterError::Cache {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()),
-        })
-}
-
-/// 本地缓存的默认路径（相对于应用根目录）。
-pub fn default_cache_path(app_root: &Path) -> PathBuf {
-    app_root.join("config").join(".config-cache.toml")
 }
 
 /// 不接配置中心时的 Provider：永远没有远端配置。
@@ -508,7 +475,187 @@ impl ConfigProvider for MemoryProvider {
     }
 }
 
-/// 构造一份快照（测试和内置 Provider 发布时用）。
+/// 本地文件 Provider：读一个 TOML 文件，`bin reload` 时重读（开发用）。
+///
+/// 版本号用文件修改时间（秒级）：内容变了版本就变。
+pub struct FileProvider {
+    path: PathBuf,
+    namespace: String,
+    env: String,
+}
+
+impl FileProvider {
+    /// 用文件路径和命名空间建 Provider。
+    pub fn new(path: PathBuf, namespace: String, env: String) -> Self {
+        Self {
+            path,
+            namespace,
+            env,
+        }
+    }
+
+    fn read_snapshot(&self) -> Result<Option<ConfigSnapshot>, ConfigCenterError> {
+        let content = match std::fs::read_to_string(&self.path) {
+            Ok(content) => content,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(ConfigCenterError::Fetch(format!(
+                    "读取 {} 失败：{e}",
+                    self.path.display()
+                )));
+            }
+        };
+        let checksum = ConfigSnapshot::checksum_of(&content);
+        let modified = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Ok(Some(ConfigSnapshot {
+            namespace: self.namespace.clone(),
+            env: self.env.clone(),
+            version: modified,
+            format: ConfigFormat::Toml,
+            content,
+            checksum,
+            released_at: chrono::Local::now().naive_local(),
+        }))
+    }
+}
+
+#[async_trait]
+impl ConfigProvider for FileProvider {
+    async fn version(&self) -> Result<u64, ConfigCenterError> {
+        match std::fs::metadata(&self.path) {
+            Ok(meta) => Ok(meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(ConfigCenterError::Fetch(format!(
+                "读取 {} 元信息失败：{e}",
+                self.path.display()
+            ))),
+        }
+    }
+    async fn fetch(&self) -> Result<Option<ConfigSnapshot>, ConfigCenterError> {
+        self.read_snapshot()
+    }
+    fn name(&self) -> &'static str {
+        "file"
+    }
+}
+
+/// HTTP Provider：从 HTTP 接口拉配置快照。
+///
+/// 接口约定：
+/// - `GET <url>?namespace=<ns>&env=<env>` 返回快照 JSON
+///   （字段与 [`ConfigSnapshot`] 的序列化一致）；
+/// - `GET <url>/version?namespace=<ns>&env=<env>` 返回 `{"version": N}`。
+///
+/// 对接 Nacos 时把 `url` 指到 Nacos 的配置接口并按其返回格式适配即可；
+/// 原生 etcd/Nacos 客户端留待后续按需加。
+pub struct HttpProvider {
+    url: String,
+    namespace: String,
+    env: String,
+    timeout: Duration,
+    client: reqwest::Client,
+}
+
+impl HttpProvider {
+    /// 用接口地址、命名空间和超时建 Provider。
+    pub fn new(url: String, namespace: String, env: String, timeout: Duration) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .unwrap_or_default();
+        Self {
+            url,
+            namespace,
+            env,
+            timeout,
+            client,
+        }
+    }
+
+    fn version_url(&self) -> String {
+        format!(
+            "{}/version?namespace={}&env={}",
+            self.url.trim_end_matches('/'),
+            self.namespace,
+            self.env
+        )
+    }
+
+    fn fetch_url(&self) -> String {
+        format!(
+            "{}?namespace={}&env={}",
+            self.url.trim_end_matches('/'),
+            self.namespace,
+            self.env
+        )
+    }
+}
+
+#[async_trait]
+impl ConfigProvider for HttpProvider {
+    async fn version(&self) -> Result<u64, ConfigCenterError> {
+        let resp = self
+            .client
+            .get(self.version_url())
+            .timeout(self.timeout)
+            .send()
+            .await
+            .map_err(|e| ConfigCenterError::Fetch(format!("请求 {} 失败：{e}", self.url)))?;
+        if !resp.status().is_success() {
+            return Err(ConfigCenterError::Fetch(format!(
+                "请求 {} 返回 {}",
+                self.version_url(),
+                resp.status()
+            )));
+        }
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ConfigCenterError::Fetch(format!("解析版本响应失败：{e}")))?;
+        Ok(body.get("version").and_then(|v| v.as_u64()).unwrap_or(0))
+    }
+
+    async fn fetch(&self) -> Result<Option<ConfigSnapshot>, ConfigCenterError> {
+        let resp = self
+            .client
+            .get(self.fetch_url())
+            .timeout(self.timeout)
+            .send()
+            .await
+            .map_err(|e| ConfigCenterError::Fetch(format!("请求 {} 失败：{e}", self.url)))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(ConfigCenterError::Fetch(format!(
+                "请求 {} 返回 {}",
+                self.fetch_url(),
+                resp.status()
+            )));
+        }
+        let snapshot: ConfigSnapshot = resp
+            .json()
+            .await
+            .map_err(|e| ConfigCenterError::Fetch(format!("解析配置快照失败：{e}")))?;
+        Ok(Some(snapshot))
+    }
+
+    fn name(&self) -> &'static str {
+        "http"
+    }
+}
+
+/// 构造一份快照（测试用）。
 pub fn snapshot(namespace: &str, env: &str, version: u64, content: &str) -> ConfigSnapshot {
     ConfigSnapshot {
         namespace: namespace.to_owned(),
@@ -520,22 +667,3 @@ pub fn snapshot(namespace: &str, env: &str, version: u64, content: &str) -> Conf
         released_at: chrono::Local::now().naive_local(),
     }
 }
-
-/// 轮询间隔的默认值。
-pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
-
-/// 内存里保存的发布记录（内置 Provider 用）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublishRecord {
-    /// 版本号。
-    pub version: u64,
-    /// 发布人。
-    pub released_by: String,
-    /// 发布时间。
-    pub released_at: NaiveDateTime,
-    /// 内容校验和。
-    pub checksum: String,
-}
-
-/// 已发布快照的集合（按版本号）。
-pub type SnapshotStore = HashMap<u64, ConfigSnapshot>;

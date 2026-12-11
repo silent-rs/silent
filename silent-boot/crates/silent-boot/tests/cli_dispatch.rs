@@ -83,7 +83,7 @@ async fn v28_up_and_status_report_both_groups() {
     let ctx = context(dir.path(), &common::url(&dir));
     let (result, out) = run(&["migrate", "up"], &ctx).await;
     result.expect("up");
-    assert!(out.contains("framework: 3 applied"), "{out}");
+    assert!(out.contains("framework: 2 applied"), "{out}");
     assert!(out.contains(FRAMEWORK_LOG), "{out}");
     assert!(out.contains("app: 2 applied"), "{out}");
     assert!(out.contains(SEED), "{out}");
@@ -97,7 +97,7 @@ async fn v28_up_and_status_report_both_groups() {
     result.expect("status json");
     let json: serde_json::Value = serde_json::from_str(&out).expect("json");
     assert_eq!(json[0]["scope"], "framework");
-    assert_eq!(json[0]["applied"].as_array().map(Vec::len), Some(3));
+    assert_eq!(json[0]["applied"].as_array().map(Vec::len), Some(2));
     assert_eq!(json[1]["scope"], "app");
     assert_eq!(json[1]["pending"], serde_json::json!([]));
 
@@ -144,7 +144,7 @@ async fn v29_baseline_marks_pending_migrations_without_running_them() {
     // 之后再 `migrate up`：只执行框架迁移，应用的那两条不会再跑。
     let (result, out) = run(&["migrate", "up"], &ctx).await;
     result.expect("up");
-    assert!(out.contains("framework: 3 applied"), "{out}");
+    assert!(out.contains("framework: 2 applied"), "{out}");
     assert!(out.contains("app: 0 applied"), "{out}");
 
     // 没有待执行的迁移时什么都不做。
@@ -199,8 +199,8 @@ async fn v30_repair_marks_one_migration_applied_or_pending() {
         out.contains("is now marked as pending (Framework)"),
         "{out}"
     );
-    // 剩系统表（M2）与配置快照表（M4）两条框架迁移，日志那条已被 repair 标为 pending。
-    assert_eq!(tracked(&url, "sb_migrations").await.len(), 2);
+    // 只剩系统表那条框架迁移（M2 新增），日志那条已被 repair 标为 pending。
+    assert_eq!(tracked(&url, "sb_migrations").await.len(), 1);
     let (_, out) = run(&["migrate", "status"], &ctx).await;
     assert!(out.contains(&format!("pending  {FRAMEWORK_LOG}")), "{out}");
 
@@ -472,7 +472,7 @@ async fn v33_database_url_precedence_and_config_file() {
     // 命令行压过环境变量。
     let (result, out) = run(&["migrate", "up", "--database-url", &from_flag], &with_env).await;
     result.expect("up with flag");
-    assert!(out.contains("framework: 3 applied"), "{out}");
+    assert!(out.contains("framework: 2 applied"), "{out}");
     assert!(
         table_names(&from_flag)
             .await
@@ -636,7 +636,7 @@ async fn v35_two_processes_migrate_at_once_and_only_one_applies() {
     };
     let mut counts = [applied(&outputs[0]), applied(&outputs[1])];
     counts.sort();
-    assert_eq!(counts, [0, 3], "exactly one process applies the migration");
+    assert_eq!(counts, [0, 2], "exactly one process applies the migration");
     for output in &outputs {
         assert!(
             output.status.success(),
@@ -644,7 +644,7 @@ async fn v35_two_processes_migrate_at_once_and_only_one_applies() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    assert_eq!(tracked(&url, "sb_migrations").await.len(), 3);
+    assert_eq!(tracked(&url, "sb_migrations").await.len(), 2);
     // 每个执行器给两组迁移各留一行执行记录：什么都没执行的那次也留。
     assert_eq!(
         count(&url, "SELECT COUNT(*) AS c FROM sb_migration_log").await,

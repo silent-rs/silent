@@ -562,18 +562,17 @@ impl RbacConfig {
 }
 
 /// `[config_center]`：配置中心。见 `docs/design.md` §8。
+///
+/// 配置不落库：文件和环境变量本身就是配置源，改完用 `bin reload`
+/// （发 SIGHUP）触发进程内重读。Provider 只决定重读时是否再叠加远端配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConfigCenterConfig {
-    /// 是否启用配置中心。默认 `false`：只用文件与环境变量。
+    /// 是否启用配置中心。默认 `false`：只用文件与环境变量，`bin reload` 仍可重读文件。
     pub enabled: bool,
-    /// Provider 类型：`none`（默认）、`builtin`（数据库）、`file`（本地文件监听）、`http`（HTTP 拉取）。
+    /// Provider 类型：`none`（默认，只重读文件）、`file`（重读指定文件）、`http`（HTTP 拉取）。
     pub provider: String,
-    /// 轮询间隔。默认 2 秒，变更后目标 5 秒内全副本生效。
-    pub poll_interval: Duration,
-    /// 本地缓存文件（相对于应用根目录）。远端不可达时用它启动。不写时用 `config/.config-cache.toml`。
-    pub cache_file: String,
-    /// `builtin` Provider 的命名空间。不写时用应用名。
+    /// Provider 的命名空间。不写时用应用名。
     pub namespace: String,
     /// `http` Provider 的配置接口地址，例如 `http://config-center:8080/config`。
     /// 接口约定：`GET <url>?namespace=<ns>&env=<env>` 返回快照 JSON，
@@ -581,7 +580,7 @@ pub struct ConfigCenterConfig {
     pub http_url: String,
     /// `http` Provider 的请求超时。默认 5 秒。
     pub http_timeout: Duration,
-    /// `file` Provider 要监听的配置文件（相对于应用根目录）。不写时用 `config/app.toml`。
+    /// `file` Provider 要读的配置文件（相对于应用根目录）。不写时用 `config/app.toml`。
     pub file_path: String,
 }
 
@@ -590,8 +589,6 @@ impl Default for ConfigCenterConfig {
         Self {
             enabled: false,
             provider: "none".to_owned(),
-            poll_interval: Duration::from_secs(2),
-            cache_file: String::new(),
             namespace: String::new(),
             http_url: String::new(),
             http_timeout: Duration::from_secs(5),
@@ -602,13 +599,12 @@ impl Default for ConfigCenterConfig {
 
 impl ConfigCenterConfig {
     fn validate(&self) -> Result<(), ConfigError> {
-        check_non_zero("config_center.poll_interval", self.poll_interval)?;
         check_non_zero("config_center.http_timeout", self.http_timeout)?;
         match self.provider.as_str() {
-            "none" | "builtin" | "file" | "http" => {}
+            "none" | "file" | "http" => {}
             other => {
                 return Err(ConfigError::Invalid(format!(
-                    "config_center.provider {other:?} 不认识，可选 none、builtin、file、http"
+                    "config_center.provider {other:?} 不认识，可选 none、file、http"
                 )));
             }
         }
@@ -626,15 +622,6 @@ impl ConfigCenterConfig {
             app_name.to_owned()
         } else {
             self.namespace.clone()
-        }
-    }
-
-    /// 缓存文件路径：没写时用默认位置。
-    pub fn cache_path(&self, app_root: &Path) -> PathBuf {
-        if self.cache_file.is_empty() {
-            app_root.join(CONFIG_DIR).join(".config-cache.toml")
-        } else {
-            app_root.join(&self.cache_file)
         }
     }
 }

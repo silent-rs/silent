@@ -117,15 +117,8 @@ export const configApi = {
 }
 export const configCenterApi = {
   status: () => api.get<ConfigCenterStatus>('/api/system/config-center'),
-  publish: (content: string) =>
-    api.post<{ version: number; checksum: string }>('/api/system/config-center/publish', {
-      content,
-    }),
-  rollback: (version: number) =>
-    api.post<{ version: number; checksum: string; rolledBackFrom: number }>(
-      '/api/system/config-center/rollback',
-      { version },
-    ),
+  reload: () =>
+    api.post<{ outcome: string; version: number }>('/api/system/config-center/reload'),
 }
 export const dataApi = {
   tables: () => api.get<DataTable[]>('/api/data'),

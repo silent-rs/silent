@@ -8,7 +8,7 @@
 //! - 字典：`system:dict:list/create/update/delete`
 //! - 日志：`system:log:list`（操作日志与登录日志共用）
 //! - 参数：`system:config:list/create/update/delete`
-//! - 配置中心：`system:config-center:list/publish/rollback`（仅 config-center + auth 时）
+//! - 配置中心：`system:config-center:list/publish`（仅 config-center + auth 时）
 //! - 在线用户：`system:online:list`、`system:online:force-logout`
 //!
 //! 授权变更（分配角色/菜单/组、改角色）由 service 层递增 `rbac_version`，
@@ -551,19 +551,6 @@ pub struct UpdateConfigDto {
     pub config_value: Option<String>,
     pub remark: Option<String>,
 }
-/// 配置发布请求（整份配置快照的 TOML 原文）。
-#[derive(Debug, Deserialize, validator::Validate)]
-#[serde(rename_all = "camelCase")]
-pub struct PublishConfigDto {
-    #[validate(length(min = 1, max = 65536))]
-    pub content: String,
-}
-/// 配置回滚请求。
-#[derive(Debug, Deserialize, validator::Validate)]
-#[serde(rename_all = "camelCase")]
-pub struct RollbackConfigDto {
-    pub version: u64,
-}
 /// 配置中心状态视图。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -579,8 +566,7 @@ fn config_center_node() -> Route {
     {
         Route::new("config-center")
             .get(config_center_status)
-            .append(Route::new("publish").post(publish_config))
-            .append(Route::new("rollback").post(rollback_config))
+            .append(Route::new("reload").post(reload_config))
     }
     #[cfg(not(feature = "config-center"))]
     {
@@ -1367,59 +1353,26 @@ async fn config_center_status(
 }
 
 #[cfg(feature = "config-center")]
-async fn publish_config(
-    (State(service), ValidatedJson(input), user): (
+async fn reload_config(
+    (State(service), State(center), user): (
         State<Arc<AuthService>>,
-        ValidatedJson<PublishConfigDto>,
+        State<ConfigCenterState>,
         CurrentUser,
     ),
 ) -> Result<Envelope<serde_json::Value>> {
     user.require("system:config-center:publish")?;
-    let db = service.db_connection();
-    let provider = crate::config_center_provider::BuiltinProvider::new(
-        db,
-        service.app_name().to_owned(),
-        service.app_env().to_owned(),
-    );
-    let snapshot = provider
-        .publish(&input.content, &user.user_id)
-        .await
-        .map_err(|e| crate::web::error::AppError::internal(anyhow::anyhow!(e.to_string())))?;
-    Ok(Envelope::ok(serde_json::json!({
-        "version": snapshot.version,
-        "checksum": snapshot.checksum,
-    })))
-}
-
-#[cfg(feature = "config-center")]
-async fn rollback_config(
-    (State(service), ValidatedJson(input), user): (
-        State<Arc<AuthService>>,
-        ValidatedJson<RollbackConfigDto>,
-        CurrentUser,
-    ),
-) -> Result<Envelope<serde_json::Value>> {
-    user.require("system:config-center:rollback")?;
-    let db = service.db_connection();
-    let provider = crate::config_center_provider::BuiltinProvider::new(
-        db,
-        service.app_name().to_owned(),
-        service.app_env().to_owned(),
-    );
-    let Some(old) = provider
-        .get_by_version(input.version)
-        .await
-        .map_err(|e| crate::web::error::AppError::internal(anyhow::anyhow!(e.to_string())))?
-    else {
-        return Err(crate::web::error::AppError::not_found("配置版本").into());
+    let _ = service;
+    let Some(center) = center else {
+        return Err(
+            crate::web::error::AppError::internal(anyhow::anyhow!("配置中心未启用")).into(),
+        );
     };
-    let snapshot = provider
-        .publish(&old.content, &user.user_id)
+    let outcome = center
+        .reload()
         .await
         .map_err(|e| crate::web::error::AppError::internal(anyhow::anyhow!(e.to_string())))?;
     Ok(Envelope::ok(serde_json::json!({
-        "version": snapshot.version,
-        "checksum": snapshot.checksum,
-        "rolled_back_from": input.version,
+        "outcome": format!("{outcome:?}"),
+        "version": center.version(),
     })))
 }

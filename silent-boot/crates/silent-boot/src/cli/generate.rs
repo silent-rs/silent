@@ -37,7 +37,6 @@ pub const DEFAULT_IGNORED_TABLES: &[&str] = &[
     "sys_dict_type",
     "sys_dict_data",
     "sys_config",
-    "sys_config_snapshot",
     "sys_operation_log",
     "sys_login_log",
     "sys_job",

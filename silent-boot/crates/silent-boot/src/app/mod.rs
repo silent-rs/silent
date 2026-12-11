@@ -226,14 +226,13 @@ impl App {
             env = %self.config.app.env,
             "listening on http://{addr}"
         );
-        // 配置中心轮询：服务退出时一并停掉（用同一个 shutdown 信号）。
+        // 配置中心重读监听：收到 SIGHUP（bin reload）时重读配置。
         #[cfg(feature = "config-center")]
         let poll_handle = self.config_center.as_ref().map(|center| {
             let center = center.clone();
-            let interval = self.config.config_center.poll_interval.0;
             tokio::spawn(async move {
                 center
-                    .run_polling(interval, std::future::pending::<()>())
+                    .run_reload_listener(std::future::pending::<()>())
                     .await;
             })
         });
@@ -402,7 +401,7 @@ impl AppBuilder {
         // 配置中心：启用时按 Provider 拉远端配置并起轮询，热更新替换 AppState 里的配置。
         #[cfg(feature = "config-center")]
         let config_center = if config.config_center.enabled {
-            match build_config_center(&config, db.db().clone()) {
+            match build_config_center(&config, &std::env::current_dir().unwrap_or_default()) {
                 Ok(center) => {
                     if let Err(e) = center.init().await {
                         tracing::warn!(error = %e, "配置中心初始化失败，使用基础配置");
@@ -648,41 +647,24 @@ fn dev_reload_script() -> Option<String> {
 #[cfg(feature = "config-center")]
 fn build_config_center(
     config: &AppConfig,
-    db: sea_orm::DatabaseConnection,
+    app_root: &std::path::Path,
 ) -> Result<Arc<crate::config_center::ConfigCenter>, crate::config_center::ConfigCenterError> {
     use crate::config_center::{ConfigCenter, ConfigProvider};
     let cc = &config.config_center;
     let namespace = cc.namespace_or(&config.app.name);
     let env = config.app.env.as_str().to_owned();
     let provider: Arc<dyn ConfigProvider> = match cc.provider.as_str() {
-        "builtin" => {
-            #[cfg(feature = "auth")]
-            {
-                Arc::new(crate::config_center_provider::BuiltinProvider::new(
-                    db, namespace, env,
-                ))
-            }
-            #[cfg(not(feature = "auth"))]
-            {
-                return Err(crate::config_center::ConfigCenterError::Fetch(
-                    "builtin Provider 需要 auth feature（快照表在系统表迁移里）".to_owned(),
-                ));
-            }
-        }
         "file" => {
             let path = if cc.file_path.is_empty() {
-                std::env::current_dir()
-                    .unwrap_or_default()
-                    .join("config")
-                    .join("app.toml")
+                app_root.join("config").join("app.toml")
             } else {
-                std::path::PathBuf::from(&cc.file_path)
+                app_root.join(&cc.file_path)
             };
-            Arc::new(crate::config_center_provider::FileProvider::new(
+            Arc::new(crate::config_center::FileProvider::new(
                 path, namespace, env,
             ))
         }
-        "http" => Arc::new(crate::config_center_provider::HttpProvider::new(
+        "http" => Arc::new(crate::config_center::HttpProvider::new(
             cc.http_url.clone(),
             namespace,
             env,
@@ -690,6 +672,9 @@ fn build_config_center(
         )),
         _ => Arc::new(crate::config_center::NoneProvider),
     };
-    let cache = cc.cache_path(&std::env::current_dir().unwrap_or_default());
-    ConfigCenter::new(config.clone(), provider, Some(cache)).map(Arc::new)
+    Ok(Arc::new(ConfigCenter::new(
+        config.clone(),
+        provider,
+        app_root.to_path_buf(),
+    )))
 }

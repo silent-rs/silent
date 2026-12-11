@@ -46,6 +46,7 @@ const TOP_LEVEL: &[&str] = &[
     "check",
     "start",
     "stop",
+    "reload",
     "migrate",
     "healthcheck",
     "help",
@@ -106,6 +107,8 @@ pub enum Command {
     },
     /// 停止守护进程模式启动的应用：发 SIGTERM 优雅关停，超时强杀。
     Stop,
+    /// 通知守护进程模式启动的应用重读配置（发 SIGHUP）。
+    Reload,
     /// 生成代码。只在启用 `codegen` feature 时存在。
     #[cfg(feature = "codegen")]
     Generate {
@@ -414,6 +417,10 @@ pub async fn dispatch<W: io::Write>(
         Command::Stop => {
             let pid = daemon::stop_daemon(&ctx.root, daemon::STOP_GRACE)?;
             writeln!(out, "stopped pid {pid}")?;
+        }
+        Command::Reload => {
+            let pid = daemon::reload_daemon(&ctx.root)?;
+            writeln!(out, "reload signal sent to pid {pid}")?;
         }
         Command::Check => {
             let report = check::check(&ctx.root)?;
