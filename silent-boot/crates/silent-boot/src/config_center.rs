@@ -258,7 +258,8 @@ impl ConfigCenter {
             Err(e) => {
                 tracing::warn!(error = %e, "配置中心不可达，尝试本地缓存");
                 if let Some(path) = &self.cache_path
-                    && let Ok(Some(cached)) = read_cache(path) {
+                    && let Ok(Some(cached)) = read_cache(path)
+                {
                     if let Err(e) = self.apply_snapshot(&cached) {
                         tracing::warn!(error = %e, "本地缓存不可用，使用基础配置");
                     }
@@ -358,7 +359,8 @@ impl ConfigCenter {
         *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.version;
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(path) = &self.cache_path
-            && let Err(e) = write_cache(path, snapshot) {
+            && let Err(e) = write_cache(path, snapshot)
+        {
             tracing::warn!(error = %e, "写本地配置缓存失败");
         }
         Ok(ReloadOutcome::Reloaded {
