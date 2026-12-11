@@ -111,6 +111,13 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         args: Vec<OsString>,
     },
+    /// 在应用里执行 `reload`：通知守护进程重读配置。
+    #[command(disable_help_flag = true)]
+    Reload {
+        /// 交给应用的参数（一般没有）。
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<OsString>,
+    },
 }
 
 #[tokio::main]
@@ -137,6 +144,7 @@ async fn main() -> ExitCode {
         Command::Healthcheck { args } => forward_to_app(cli.bin, "healthcheck", args).await,
         Command::Start { args } => forward_to_app(cli.bin, "start", args).await,
         Command::Stop { args } => forward_to_app(cli.bin, "stop", args).await,
+        Command::Reload { args } => forward_to_app(cli.bin, "reload", args).await,
     };
     match result {
         Ok(code) => code,

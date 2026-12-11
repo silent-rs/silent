@@ -286,3 +286,39 @@ fn send_kill(pid: u32) -> Result<(), DaemonError> {
         })
     }
 }
+/// `reload`：读 pid 发 SIGHUP，触发进程内重读配置。返回被通知的 pid。
+pub fn reload_daemon(app_root: &Path) -> Result<u32, DaemonError> {
+    let path = pid_path(app_root);
+    let Some(pid) = read_pid(app_root)? else {
+        return Err(DaemonError::NotRunning { pid_path: path });
+    };
+    if !is_alive(pid) {
+        remove_pid(app_root)?;
+        return Err(DaemonError::NotRunning { pid_path: path });
+    }
+    send_hup(pid)?;
+    Ok(pid)
+}
+
+/// 发 SIGHUP（Unix）。非 Unix 平台没有 SIGHUP 语义，返回错误提示用 stop/start。
+#[cfg(unix)]
+fn send_hup(pid: u32) -> Result<(), DaemonError> {
+    // SAFETY: kill(2) 只发信号，不读写目标进程内存。
+    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(DaemonError::StopFailed {
+            pid,
+            message: format!("SIGHUP 发送失败：{}", io::Error::last_os_error()),
+        })
+    }
+}
+
+#[cfg(not(unix))]
+fn send_hup(pid: u32) -> Result<(), DaemonError> {
+    Err(DaemonError::StopFailed {
+        pid,
+        message: "当前平台不支持 SIGHUP，请用 stop + start 重启".to_owned(),
+    })
+}

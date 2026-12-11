@@ -1,5 +1,7 @@
 import { api } from './request'
 import type {
+  ConfigCenterStatus,
+  ConfigItem,
   CurrentUser,
   DataTable,
   DictDataItem,
@@ -106,6 +108,18 @@ export const onlineApi = {
     api.post<null>(`/api/system/online/${userId}/force-logout`),
 }
 
+export const configApi = {
+  list: () => api.get<ConfigItem[]>('/api/system/config'),
+  create: (body: Record<string, unknown>) => api.post<ConfigItem>('/api/system/config', body),
+  update: (id: string, body: Record<string, unknown>) =>
+    api.put<ConfigItem>(`/api/system/config/${id}`, body),
+  remove: (id: string) => api.delete<null>(`/api/system/config/${id}`),
+}
+export const configCenterApi = {
+  status: () => api.get<ConfigCenterStatus>('/api/system/config-center'),
+  reload: () =>
+    api.post<{ outcome: string; version: number }>('/api/system/config-center/reload'),
+}
 export const dataApi = {
   tables: () => api.get<DataTable[]>('/api/data'),
   rows: (table: string, page = 1, pageSize = 20) =>

@@ -360,3 +360,17 @@ fn daemon_pid_file_roundtrip_and_errors() {
         Err(DaemonError::AlreadyRunning { .. })
     ));
 }
+
+#[test]
+#[cfg(feature = "codegen")]
+fn generate_openapi_types_is_parsed() {
+    let cli = parse_from(["app", "generate", "openapi-types", "--dry-run"])
+        .unwrap()
+        .expect("cli");
+    assert!(matches!(
+        cli.command,
+        CliCommand::Generate {
+            action: Generate::OpenapiTypes { dry_run: true, .. }
+        }
+    ));
+}

@@ -7,17 +7,19 @@
 //! - 组：`system:group:list/create/update/delete`
 //! - 字典：`system:dict:list/create/update/delete`
 //! - 日志：`system:log:list`（操作日志与登录日志共用）
+//! - 参数：`system:config:list/create/update/delete`
+//! - 配置中心：`system:config-center:list/publish`（仅 config-center + auth 时）
 //! - 在线用户：`system:online:list`、`system:online:force-logout`
 //!
 //! 授权变更（分配角色/菜单/组、改角色）由 service 层递增 `rbac_version`，
 //! 其他节点在轮询间隔内感知（§7.4）。
 use super::entity::{
-    sys_dict_data, sys_dict_type, sys_group, sys_login_log, sys_menu, sys_operation_log, sys_role,
-    sys_user, sys_user_token,
+    sys_config, sys_dict_data, sys_dict_type, sys_group, sys_login_log, sys_menu,
+    sys_operation_log, sys_role, sys_user, sys_user_token,
 };
 use super::service::{
-    AuthService, DictDataPatch, DictTypePatch, GroupPatch, MenuPatch, NewDictData, NewDictType,
-    NewGroup, NewMenu, NewRole, NewUser, RolePatch, UserPatch,
+    AuthService, ConfigPatch, DictDataPatch, DictTypePatch, GroupPatch, MenuPatch, NewConfig,
+    NewDictData, NewDictType, NewGroup, NewMenu, NewRole, NewUser, RolePatch, UserPatch,
 };
 use super::user::CurrentUser;
 use crate::web::Created;
@@ -510,9 +512,77 @@ impl From<&(sys_user_token::Model, String)> for OnlineUserDto {
     }
 }
 
+/// 参数视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigDto {
+    pub id: String,
+    pub config_key: String,
+    pub config_value: String,
+    pub is_builtin: i8,
+    pub remark: Option<String>,
+}
+impl From<&sys_config::Model> for ConfigDto {
+    fn from(m: &sys_config::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            config_key: m.config_key.clone(),
+            config_value: m.config_value.clone(),
+            is_builtin: m.is_builtin,
+            remark: m.remark.clone(),
+        }
+    }
+}
+/// 创建参数请求。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateConfigDto {
+    #[validate(length(min = 1, max = 128))]
+    pub config_key: String,
+    #[validate(length(min = 1, max = 8192))]
+    pub config_value: String,
+    pub is_builtin: Option<i8>,
+    pub remark: Option<String>,
+}
+/// 更新参数请求（参数键不允许改）。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateConfigDto {
+    pub config_value: Option<String>,
+    pub remark: Option<String>,
+}
+/// 配置中心状态视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigCenterStatusDto {
+    pub provider: String,
+    pub version: u64,
+    pub last_error: Option<String>,
+    /// 是否处于失败状态（配置写错，自愈循环正在重试）。
+    pub failed: bool,
+}
+
+/// 配置中心路由节点。没启用 `config-center` 时返回空节点（不挂任何路由）。
+fn config_center_node() -> Route {
+    #[cfg(feature = "config-center")]
+    {
+        Route::new("config-center")
+            .get(config_center_status)
+            .append(Route::new("reload").post(reload_config))
+    }
+    #[cfg(not(feature = "config-center"))]
+    {
+        Route::new("config-center")
+    }
+}
+
 /// `/api/system` 路由：用户、角色、菜单、组、字典、参数、日志、在线用户管理。
-pub fn routes(service: Arc<AuthService>) -> Route {
-    Route::new("api")
+pub fn routes(
+    service: Arc<AuthService>,
+    #[cfg(feature = "config-center")] center: Option<Arc<crate::config_center::ConfigCenter>>,
+    #[cfg(not(feature = "config-center"))] _center: Option<()>,
+) -> Route {
+    let route = Route::new("api")
         .append(
             Route::new("system")
                 .append(
@@ -569,6 +639,13 @@ pub fn routes(service: Arc<AuthService>) -> Route {
                         ),
                 )
                 .append(
+                    Route::new("config")
+                        .get(list_configs)
+                        .post(create_config)
+                        .append(Route::new("<id>").put(update_config).delete(delete_config)),
+                )
+                .append(config_center_node())
+                .append(
                     Route::new("log")
                         .append(Route::new("operation").get(list_operation_logs))
                         .append(Route::new("login").get(list_login_logs)),
@@ -580,7 +657,12 @@ pub fn routes(service: Arc<AuthService>) -> Route {
                     ),
                 ),
         )
-        .with_state(service)
+        .with_state(service);
+    #[cfg(feature = "config-center")]
+    let route = route.with_state(center);
+    #[cfg(not(feature = "config-center"))]
+    let route = route.with_state(_center);
+    route
 }
 
 // ---------- 用户 ----------
@@ -1178,4 +1260,123 @@ async fn force_logout_online(
     user.require("system:online:force-logout")?;
     service.force_logout_user(&user_id).await?;
     Ok(Envelope::ok(serde_json::Value::Null))
+}
+// ---------- 参数 ----------
+async fn list_configs(
+    (State(service), user): (State<Arc<AuthService>>, CurrentUser),
+) -> Result<Envelope<Vec<ConfigDto>>> {
+    user.require("system:config:list")?;
+    let rows = service.list_configs().await?;
+    Ok(Envelope::ok(rows.iter().map(ConfigDto::from).collect()))
+}
+
+async fn create_config(
+    (State(service), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        ValidatedJson<CreateConfigDto>,
+        CurrentUser,
+    ),
+) -> Result<Created<ConfigDto>> {
+    user.require("system:config:create")?;
+    let created = service
+        .create_config(
+            &NewConfig {
+                config_key: input.config_key.clone(),
+                config_value: input.config_value.clone(),
+                is_builtin: input.is_builtin.unwrap_or(0),
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Created(Envelope::created(ConfigDto::from(&created))))
+}
+
+async fn update_config(
+    (State(service), silent::extractor::Path(id), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        ValidatedJson<UpdateConfigDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<ConfigDto>> {
+    user.require("system:config:update")?;
+    let updated = service
+        .update_config(
+            &id,
+            &ConfigPatch {
+                config_value: input.config_value.clone(),
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Envelope::ok(ConfigDto::from(&updated)))
+}
+
+async fn delete_config(
+    (State(service), silent::extractor::Path(id), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("system:config:delete")?;
+    service.delete_config(&id, &user.user_id).await?;
+    Ok(Envelope::ok(serde_json::Value::Null))
+}
+
+// ---------- 配置中心 ----------
+#[cfg(feature = "config-center")]
+type ConfigCenterState = Option<Arc<crate::config_center::ConfigCenter>>;
+
+#[cfg(feature = "config-center")]
+async fn config_center_status(
+    (State(service), State(center), user): (
+        State<Arc<AuthService>>,
+        State<ConfigCenterState>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<ConfigCenterStatusDto>> {
+    user.require("system:config-center:list")?;
+    let _ = service;
+    match center {
+        Some(center) => Ok(Envelope::ok(ConfigCenterStatusDto {
+            provider: center.provider_name().to_owned(),
+            version: center.version(),
+            last_error: center.last_error(),
+            failed: center.is_failed(),
+        })),
+        None => Ok(Envelope::ok(ConfigCenterStatusDto {
+            provider: "none".to_owned(),
+            version: 0,
+            last_error: None,
+            failed: false,
+        })),
+    }
+}
+
+#[cfg(feature = "config-center")]
+async fn reload_config(
+    (State(service), State(center), user): (
+        State<Arc<AuthService>>,
+        State<ConfigCenterState>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("system:config-center:publish")?;
+    let _ = service;
+    let Some(center) = center else {
+        return Err(
+            crate::web::error::AppError::internal(anyhow::anyhow!("配置中心未启用")).into(),
+        );
+    };
+    let outcome = center
+        .reload()
+        .await
+        .map_err(|e| crate::web::error::AppError::internal(anyhow::anyhow!(e.to_string())))?;
+    Ok(Envelope::ok(serde_json::json!({
+        "outcome": format!("{outcome:?}"),
+        "version": center.version(),
+    })))
 }

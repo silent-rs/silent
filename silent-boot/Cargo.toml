@@ -31,6 +31,7 @@ log = "0.4"
 scru128 = "4"
 clap = { version = "4", features = ["derive", "env"] }
 async-trait = "0.1"
+arc-swap = "1.9"
 thiserror = "2"
 anyhow = "1"
 notify = "9"

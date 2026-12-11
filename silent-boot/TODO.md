@@ -80,3 +80,13 @@
 5. [x] 模板可覆盖：生成器模板抽为 tera 文件（`src/cli/templates/*.tera`，编译进 crate），`--templates <dir>` 时同名文件覆盖内置模板
 6. [x] 对示例库 10 张表生成后 `cargo check` 通过；重复生成不破坏手改内容（本地验收：article + product + category/tag/order_item/customer/supplier/warehouse/shipment/review 共 10 张业务表走完 `migrate generate --table` → `migrate up` → `generate entity` → `generate module`，`cargo check`/`clippy` 干净，`silent-boot check` 33 文件无问题，重复生成全部 kept；验收产物未提交进仓库，demo 改为本地用 CLI 生成验证（见 docs/demo.md），CI 的 example 作业现场生成再验证）
 7. [x] "文章管理"从建表到联调端到端通过（本地验收：登录后 POST/GET/PUT/DELETE /api/articles 与 /api/products 均实测通过，审计字段写真实用户 ID，软删除后列表不返回）
+## M4 配置中心与开发体验（进行中，分支 `feature/m4-config-center`，叠加在 M3 之上）
+完成标准见 `PLAN.md` §5。逐条对照：
+1. [x] 配置分层合并优先级单测：默认值 < 文件 < 环境变量 < 远端快照（config 模块单测 + config_center 测试）
+2. [x] 配置中心 Provider 抽象与多实现：`none`（默认）/ `builtin`（数据库快照，带版本与发布记录）/ `file`（本地文件监听）/ `http`（HTTP 拉取，对接任意配置服务）；etcd/Nacos 原生客户端留待后续按需加
+3. [x] 热更新：轮询版本号（默认 2 秒）→ 拉全量 → 反序列化 + 校验 → `ArcSwap` 原子替换；非法配置保留旧值并告警；`server`/`database` 等不可热更新项变化时提示需重启
+4. [x] 本地缓存兜底：远端不可达时用 `config/.config-cache.toml` 启动
+5. [x] 参数管理恢复：接口（`system:config:*`）+ 前端页面（ConfigView）
+6. [x] 配置中心管理接口与页面：状态查询、发布快照、按版本回滚（`system:config-center:*`，ConfigCenterView）
+7. [x] OpenAPI → TS 类型同步：`generate openapi-types` 从运行服务拉 openapi.json 并调用 openapi-typescript 生成 schema.d.ts
+8. [ ] 模板热更新（`Tera::full_reload`）：设计列在 M4，优先级最低，待做

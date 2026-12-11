@@ -159,3 +159,16 @@ export interface DataTable {
   primaryKey: string[]
   columns: DataColumn[]
 }
+export interface ConfigItem {
+  id: string
+  configKey: string
+  configValue: string
+  isBuiltin: number
+  remark: string | null
+}
+export interface ConfigCenterStatus {
+  provider: string
+  version: number
+  lastError: string | null
+  failed: boolean
+}

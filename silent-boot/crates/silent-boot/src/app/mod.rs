@@ -76,14 +76,23 @@ pub struct App {
     config: Arc<AppConfig>,
     state: AppState,
     router: Route,
+    #[cfg(feature = "openapi")]
+    openapi_doc: Option<silent_openapi::openapi::OpenApi>,
+    #[cfg(feature = "config-center")]
+    config_center: Option<Arc<crate::config_center::ConfigCenter>>,
 }
 
 /// handler 里用 `State<AppState>` 取到的共享状态。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AppState {
     /// 运行环境。
     pub env: Env,
-    /// 完整的配置。
+    /// 完整的配置。启用 `config-center` 时是可热替换的配置中心句柄，
+    /// 否则是启动时固定的配置。
+    #[cfg(feature = "config-center")]
+    pub config_center: Option<Arc<crate::config_center::ConfigCenter>>,
+    /// 完整的配置（兼容字段）：启用 `config-center` 时与配置中心同步，
+    /// 每次取用前应优先读 `config_center`。
     pub config: Arc<AppConfig>,
     /// 数据库连接。
     pub db: DbRegistry,
@@ -95,7 +104,28 @@ pub struct AppState {
     auth_service: Option<Arc<crate::auth::AuthService>>,
 }
 
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState")
+            .field("env", &self.env)
+            .field("config", &self.config)
+            .field("db", &self.db)
+            .field("started_at", &self.started_at)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AppState {
+    /// 当前生效配置。启用 `config-center` 且已装配时返回热更新后的最新值，
+    /// 否则返回启动时的配置。
+    pub fn current_config(&self) -> Arc<AppConfig> {
+        #[cfg(feature = "config-center")]
+        if let Some(center) = &self.config_center {
+            return center.get();
+        }
+        self.config.clone()
+    }
+
     /// 两组迁移器：`migrate` 子命令和就绪检查用。
     pub fn migrators(&self) -> &Migrators {
         &self.migrators
@@ -136,9 +166,24 @@ impl App {
         AppBuilder::with_config(config)
     }
 
-    /// 配置。
-    pub fn config(&self) -> &AppConfig {
-        &self.config
+    /// 配置。启用 `config-center` 时返回当前生效的热更新配置。
+    pub fn config(&self) -> Arc<AppConfig> {
+        self.state.current_config()
+    }
+
+    /// 导出 OpenAPI 文档 JSON（供 `generate openapi-types` 生成前端类型）。
+    /// 没传 `.openapi(doc)` 时返回 `None`。
+    #[cfg(feature = "openapi")]
+    pub fn openapi_json(&self) -> Option<String> {
+        self.openapi_doc
+            .as_ref()
+            .map(|doc| serde_json::to_string_pretty(doc).unwrap_or_default())
+    }
+
+    /// 配置中心句柄。没启用 `config-center` 时是 `None`。
+    #[cfg(feature = "config-center")]
+    pub fn config_center(&self) -> Option<&Arc<crate::config_center::ConfigCenter>> {
+        self.config_center.as_ref()
     }
 
     /// 共享状态。
@@ -181,7 +226,33 @@ impl App {
             env = %self.config.app.env,
             "listening on http://{addr}"
         );
-        self.serve(listener, std::future::pending()).await
+        // 配置中心：SIGHUP 重读监听 + 失败自愈重试。
+        #[cfg(feature = "config-center")]
+        let poll_handle = self.config_center.as_ref().map(|center| {
+            let center = center.clone();
+            tokio::spawn(async move {
+                center
+                    .run_reload_listener(std::future::pending::<()>())
+                    .await;
+            })
+        });
+        #[cfg(feature = "config-center")]
+        let heal_handle = self.config_center.as_ref().map(|center| {
+            let center = center.clone();
+            tokio::spawn(async move {
+                center.run_self_heal(std::future::pending::<()>()).await;
+            })
+        });
+        let result = self.serve(listener, std::future::pending()).await;
+        #[cfg(feature = "config-center")]
+        if let Some(handle) = poll_handle {
+            handle.abort();
+        }
+        #[cfg(feature = "config-center")]
+        if let Some(handle) = heal_handle {
+            handle.abort();
+        }
+        result
     }
 
     /// 在给定的监听上运行。`shutdown` 完成时停止服务并返回。
@@ -312,10 +383,12 @@ impl AppBuilder {
         // 没启用 auth feature 时整段不编译；启用了 feature 但配置关着时也不挂，保持 M1 行为。
         #[cfg(feature = "auth")]
         let auth_service = if config.auth.enabled {
-            let service = Arc::new(crate::auth::AuthService::new(
+            let service = Arc::new(crate::auth::AuthService::with_app(
                 db.db().clone(),
                 &config.auth,
                 &config.rbac,
+                config.app.name.clone(),
+                config.app.env.as_str().to_owned(),
             ));
             if let Err(e) = service.bootstrap_admin().await {
                 tracing::error!(error = %e, "引导默认管理员失败");
@@ -336,8 +409,28 @@ impl AppBuilder {
         } else {
             None
         };
+        // 配置中心：启用时按 Provider 拉远端配置并起轮询，热更新替换 AppState 里的配置。
+        #[cfg(feature = "config-center")]
+        let config_center = if config.config_center.enabled {
+            match build_config_center(&config, &std::env::current_dir().unwrap_or_default()) {
+                Ok(center) => {
+                    if let Err(e) = center.init().await {
+                        tracing::warn!(error = %e, "配置中心初始化失败，使用基础配置");
+                    }
+                    Some(center)
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "配置中心装配失败，使用基础配置");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let state = AppState {
             env: config.app.env,
+            #[cfg(feature = "config-center")]
+            config_center: config_center.clone(),
             config: Arc::new(config.clone()),
             db,
             started_at: chrono::Local::now().naive_local(),
@@ -346,6 +439,8 @@ impl AppBuilder {
             #[cfg(feature = "auth")]
             auth_service: auth_service.clone(),
         };
+        #[cfg(feature = "openapi")]
+        let openapi_doc = openapi.clone();
         let router = assemble(
             &config,
             #[cfg(feature = "openapi")]
@@ -357,6 +452,8 @@ impl AppBuilder {
             auth_service.clone(),
             #[cfg(feature = "oidc")]
             oidc_client.clone(),
+            #[cfg(feature = "config-center")]
+            config_center.clone(),
         );
         let router = router.with_state(state.clone()).with_state(readiness);
         #[cfg(feature = "auth")]
@@ -375,11 +472,16 @@ impl AppBuilder {
             config: state.config.clone(),
             state,
             router,
+            #[cfg(feature = "openapi")]
+            openapi_doc,
+            #[cfg(feature = "config-center")]
+            config_center,
         })
     }
 }
 
 /// 装配中间件和路由，还没注入状态。
+#[allow(clippy::too_many_arguments)]
 fn assemble(
     config: &AppConfig,
     #[cfg(feature = "openapi")] openapi: Option<silent_openapi::openapi::OpenApi>,
@@ -388,6 +490,9 @@ fn assemble(
     dev_reload_script: Option<String>,
     #[cfg(feature = "auth")] auth_service: Option<Arc<crate::auth::AuthService>>,
     #[cfg(feature = "oidc")] oidc_client: Option<Arc<crate::auth::OidcClient>>,
+    #[cfg(feature = "config-center")] config_center: Option<
+        Arc<crate::config_center::ConfigCenter>,
+    >,
 ) -> Route {
     let mut root = Route::new_root().hook(TraceId).hook(Logger::new());
     if !config.cors.allowed_origins.is_empty() {
@@ -438,7 +543,13 @@ fn assemble(
     #[cfg(feature = "auth")]
     if let Some(service) = &auth_service {
         nodes.push(crate::auth::http::routes(service.clone()));
-        nodes.push(crate::auth::admin::routes(service.clone()));
+        #[cfg(feature = "config-center")]
+        nodes.push(crate::auth::admin::routes(
+            service.clone(),
+            config_center.clone(),
+        ));
+        #[cfg(not(feature = "config-center"))]
+        nodes.push(crate::auth::admin::routes(service.clone(), None));
     }
     #[cfg(feature = "data-admin")]
     if let Some(service) = &auth_service {
@@ -542,4 +653,40 @@ fn dev_reload_script() -> Option<String> {
     std::env::var("SB_DEV_RELOAD_URL")
         .ok()
         .filter(|url| !url.is_empty())
+}
+/// 按 `[config_center]` 配置装配配置中心。
+#[cfg(feature = "config-center")]
+fn build_config_center(
+    config: &AppConfig,
+    app_root: &std::path::Path,
+) -> Result<Arc<crate::config_center::ConfigCenter>, crate::config_center::ConfigCenterError> {
+    use crate::config_center::{ConfigCenter, ConfigProvider};
+    let cc = &config.config_center;
+    let namespace = cc.namespace_or(&config.app.name);
+    let env = config.app.env.as_str().to_owned();
+    let provider: Arc<dyn ConfigProvider> = match cc.provider.as_str() {
+        "file" => {
+            let path = if cc.file_path.is_empty() {
+                app_root.join("config").join("app.toml")
+            } else {
+                app_root.join(&cc.file_path)
+            };
+            Arc::new(crate::config_center::FileProvider::new(
+                path, namespace, env,
+            ))
+        }
+        "http" => Arc::new(crate::config_center::HttpProvider::new(
+            cc.http_url.clone(),
+            namespace,
+            env,
+            cc.http_timeout.0,
+        )),
+        _ => Arc::new(crate::config_center::NoneProvider),
+    };
+    Ok(Arc::new(ConfigCenter::with_retry(
+        config.clone(),
+        provider,
+        app_root.to_path_buf(),
+        cc.retry_interval.0,
+    )))
 }

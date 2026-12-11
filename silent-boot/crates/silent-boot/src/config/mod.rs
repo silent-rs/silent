@@ -105,6 +105,8 @@ pub struct AppConfig {
     pub auth: AuthConfig,
     /// `[rbac]`。启用 `auth` feature 时生效。
     pub rbac: RbacConfig,
+    /// `[config_center]`。启用 `config-center` feature 时生效；没启用时这个段只做配置校验。
+    pub config_center: ConfigCenterConfig,
 }
 
 /// `[app]`
@@ -559,6 +561,76 @@ impl RbacConfig {
     }
 }
 
+/// `[config_center]`：配置中心。见 `docs/design.md` §8。
+///
+/// 配置不落库：文件和环境变量本身就是配置源，改完用 `bin reload`
+/// （发 SIGHUP）触发进程内重读。Provider 只决定重读时是否再叠加远端配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConfigCenterConfig {
+    /// 是否启用配置中心。默认 `false`：只用文件与环境变量，`bin reload` 仍可重读文件。
+    pub enabled: bool,
+    /// Provider 类型：`none`（默认，只重读文件）、`file`（重读指定文件）、`http`（HTTP 拉取）。
+    pub provider: String,
+    /// Provider 的命名空间。不写时用应用名。
+    pub namespace: String,
+    /// `http` Provider 的配置接口地址，例如 `http://config-center:8080/config`。
+    /// 接口约定：`GET <url>?namespace=<ns>&env=<env>` 返回快照 JSON，
+    /// `GET <url>/version?namespace=<ns>&env=<env>` 返回 `{"version": N}`。
+    pub http_url: String,
+    /// `http` Provider 的请求超时。默认 5 秒。
+    pub http_timeout: Duration,
+    /// `file` Provider 要读的配置文件（相对于应用根目录）。不写时用 `config/app.toml`。
+    pub file_path: String,
+    /// 自愈重试间隔：重读失败（配置写错）后，每隔这个时间自动重试一次，
+    /// 配置改对后自动生效，不用再手动 reload。默认 5 秒。
+    pub retry_interval: Duration,
+}
+
+impl Default for ConfigCenterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "none".to_owned(),
+            namespace: String::new(),
+            http_url: String::new(),
+            http_timeout: Duration::from_secs(5),
+            file_path: String::new(),
+            retry_interval: Duration::from_secs(5),
+        }
+    }
+}
+
+impl ConfigCenterConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        check_non_zero("config_center.http_timeout", self.http_timeout)?;
+        check_non_zero("config_center.retry_interval", self.retry_interval)?;
+        match self.provider.as_str() {
+            "none" | "file" | "http" => {}
+            other => {
+                return Err(ConfigError::Invalid(format!(
+                    "config_center.provider {other:?} 不认识，可选 none、file、http"
+                )));
+            }
+        }
+        if self.enabled && self.provider == "http" && self.http_url.is_empty() {
+            return Err(ConfigError::Invalid(
+                "config_center.http_url 不能为空（provider = \"http\" 时必填）".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 命名空间：没写时用应用名。
+    pub fn namespace_or(&self, app_name: &str) -> String {
+        if self.namespace.is_empty() {
+            app_name.to_owned()
+        } else {
+            self.namespace.clone()
+        }
+    }
+}
+
 /// 解析 `trusted_proxies` 的一项：单个 IP 或 CIDR（`10.0.0.0/8`）。返回规范化后的
 /// `(网络地址, 前缀长度)`，IP 不合法时是 `None`。IPv6 只支持单个地址和 `/128` 形式的前缀。
 pub fn parse_ip_or_cidr(text: &str) -> Option<(std::net::IpAddr, u32)> {
@@ -715,6 +787,7 @@ impl AppConfig {
         }
         self.auth.validate()?;
         self.rbac.validate()?;
+        self.config_center.validate()?;
         Ok(())
     }
 

@@ -31,9 +31,11 @@ jwt = ["auth", "dep:jsonwebtoken"]
 # 通用数据管理：按库结构动态增删改查业务表（/api/data/*）。需要登录鉴权，故依赖 auth；
 # 表结构发现复用 codegen 的 sea-schema 发现逻辑。
 data-admin = ["auth", "codegen"]
+# 配置中心：多 Provider 配置分发与热更新（M4）。默认不开，开启后 AppState.config 可热替换。
+config-center = ["dep:arc-swap", "dep:reqwest"]
 # `generate entity`：sea-orm-codegen 和库结构发现。只在开发时需要，默认不开。
 # 体积数据见 docs/m0-verification.md 的 V17。
-codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx", "dep:tera"]
+codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx", "dep:tera", "dep:reqwest"]
 
 [dependencies]
 silent.workspace = true
@@ -58,6 +60,8 @@ thiserror.workspace = true
 anyhow.workspace = true
 toml.workspace = true
 clap = { workspace = true, optional = true }
+arc-swap = { workspace = true, optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 libc = { version = "0.2", optional = true }
 sha2 = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }

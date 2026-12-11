@@ -16,6 +16,8 @@ pub mod auth;
 #[cfg(feature = "cli")]
 pub mod cli;
 pub mod config;
+#[cfg(feature = "config-center")]
+pub mod config_center;
 #[cfg(feature = "data-admin")]
 pub mod data_admin;
 pub mod db;
