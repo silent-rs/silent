@@ -582,6 +582,9 @@ pub struct ConfigCenterConfig {
     pub http_timeout: Duration,
     /// `file` Provider 要读的配置文件（相对于应用根目录）。不写时用 `config/app.toml`。
     pub file_path: String,
+    /// 自愈重试间隔：重读失败（配置写错）后，每隔这个时间自动重试一次，
+    /// 配置改对后自动生效，不用再手动 reload。默认 5 秒。
+    pub retry_interval: Duration,
 }
 
 impl Default for ConfigCenterConfig {
@@ -593,6 +596,7 @@ impl Default for ConfigCenterConfig {
             http_url: String::new(),
             http_timeout: Duration::from_secs(5),
             file_path: String::new(),
+            retry_interval: Duration::from_secs(5),
         }
     }
 }
@@ -600,6 +604,7 @@ impl Default for ConfigCenterConfig {
 impl ConfigCenterConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         check_non_zero("config_center.http_timeout", self.http_timeout)?;
+        check_non_zero("config_center.retry_interval", self.retry_interval)?;
         match self.provider.as_str() {
             "none" | "file" | "http" => {}
             other => {

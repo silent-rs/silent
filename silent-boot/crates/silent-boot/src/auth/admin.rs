@@ -558,6 +558,8 @@ pub struct ConfigCenterStatusDto {
     pub provider: String,
     pub version: u64,
     pub last_error: Option<String>,
+    /// 是否处于失败状态（配置写错，自愈循环正在重试）。
+    pub failed: bool,
 }
 
 /// 配置中心路由节点。没启用 `config-center` 时返回空节点（不挂任何路由）。
@@ -1343,11 +1345,13 @@ async fn config_center_status(
             provider: center.provider_name().to_owned(),
             version: center.version(),
             last_error: center.last_error(),
+            failed: center.is_failed(),
         })),
         None => Ok(Envelope::ok(ConfigCenterStatusDto {
             provider: "none".to_owned(),
             version: 0,
             last_error: None,
+            failed: false,
         })),
     }
 }

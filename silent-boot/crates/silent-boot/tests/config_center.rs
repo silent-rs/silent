@@ -170,3 +170,58 @@ async fn file_provider_picks_up_changes_on_reload() {
     );
     assert_eq!(center.get().log.level, "error");
 }
+
+#[tokio::test]
+async fn failed_reload_enters_failed_state_and_self_heals() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config_dir = dir.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("app.toml"),
+        "[app]\nname = \"demo\"\n[log]\nlevel = \"info\"\n",
+    )
+    .unwrap();
+
+    let center = Arc::new(ConfigCenter::with_retry(
+        base_config(),
+        Arc::new(MemoryProvider::new()),
+        dir.path().to_path_buf(),
+        std::time::Duration::from_millis(200),
+    ));
+    center.init().await.expect("init");
+    assert!(!center.is_failed());
+
+    // 写错配置并 reload：进入失败状态，旧配置保留。
+    std::fs::write(
+        config_dir.join("app.toml"),
+        "[app]\nname = \"demo\"\n[server]\nlisten = \"not-an-addr\"\n",
+    )
+    .unwrap();
+    let outcome = center.reload().await.expect("reload");
+    assert!(matches!(outcome, ReloadOutcome::Rejected { .. }), "{outcome:?}");
+    assert!(center.is_failed());
+    assert_eq!(center.get().log.level, "info");
+
+    // 起自愈循环：配置还错着时不恢复。
+    let heal = {
+        let center = center.clone();
+        tokio::spawn(async move {
+            center
+                .run_self_heal(std::future::pending::<()>())
+                .await;
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(center.is_failed());
+
+    // 把配置改对：自愈循环应自动恢复，不用再手动 reload。
+    std::fs::write(
+        config_dir.join("app.toml"),
+        "[app]\nname = \"demo\"\n[log]\nlevel = \"debug\"\n",
+    )
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert!(!center.is_failed(), "self-heal should clear failed state");
+    assert_eq!(center.get().log.level, "debug");
+    heal.abort();
+}

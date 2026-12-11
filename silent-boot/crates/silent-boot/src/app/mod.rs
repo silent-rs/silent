@@ -226,7 +226,7 @@ impl App {
             env = %self.config.app.env,
             "listening on http://{addr}"
         );
-        // 配置中心重读监听：收到 SIGHUP（bin reload）时重读配置。
+        // 配置中心：SIGHUP 重读监听 + 失败自愈重试。
         #[cfg(feature = "config-center")]
         let poll_handle = self.config_center.as_ref().map(|center| {
             let center = center.clone();
@@ -236,9 +236,22 @@ impl App {
                     .await;
             })
         });
+        #[cfg(feature = "config-center")]
+        let heal_handle = self.config_center.as_ref().map(|center| {
+            let center = center.clone();
+            tokio::spawn(async move {
+                center
+                    .run_self_heal(std::future::pending::<()>())
+                    .await;
+            })
+        });
         let result = self.serve(listener, std::future::pending()).await;
         #[cfg(feature = "config-center")]
         if let Some(handle) = poll_handle {
+            handle.abort();
+        }
+        #[cfg(feature = "config-center")]
+        if let Some(handle) = heal_handle {
             handle.abort();
         }
         result
@@ -672,9 +685,10 @@ fn build_config_center(
         )),
         _ => Arc::new(crate::config_center::NoneProvider),
     };
-    Ok(Arc::new(ConfigCenter::new(
+    Ok(Arc::new(ConfigCenter::with_retry(
         config.clone(),
         provider,
         app_root.to_path_buf(),
+        cc.retry_interval.0,
     )))
 }

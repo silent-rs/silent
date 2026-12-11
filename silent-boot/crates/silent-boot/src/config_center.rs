@@ -175,6 +175,11 @@ pub struct ConfigCenter {
     known_version: std::sync::Mutex<u64>,
     /// 最近一次重读失败的原因（管理页展示）。
     last_error: std::sync::Mutex<Option<String>>,
+    /// 当前是否处于失败状态（配置写错、远端不可达等）。
+    /// 失败时自愈循环会周期性重试，配置改对后自动恢复。
+    failed: std::sync::Mutex<bool>,
+    /// 自愈重试间隔。
+    retry_interval: Duration,
 }
 
 impl std::fmt::Debug for ConfigCenter {
@@ -192,12 +197,24 @@ impl std::fmt::Debug for ConfigCenter {
 impl ConfigCenter {
     /// 用基础配置、Provider 和应用根目录建配置中心。
     pub fn new(base: AppConfig, provider: Arc<dyn ConfigProvider>, app_root: PathBuf) -> Self {
+        Self::with_retry(base, provider, app_root, Duration::from_secs(5))
+    }
+
+    /// 带自愈重试间隔建配置中心。
+    pub fn with_retry(
+        base: AppConfig,
+        provider: Arc<dyn ConfigProvider>,
+        app_root: PathBuf,
+        retry_interval: Duration,
+    ) -> Self {
         Self {
             current: ArcSwap::from_pointee(base),
             provider,
             app_root,
             known_version: std::sync::Mutex::new(0),
             last_error: std::sync::Mutex::new(None),
+            failed: std::sync::Mutex::new(false),
+            retry_interval,
         }
     }
 
@@ -222,6 +239,21 @@ impl ConfigCenter {
     /// Provider 名字。
     pub fn provider_name(&self) -> &'static str {
         self.provider.name()
+    }
+
+    /// 当前是否处于失败状态（配置写错或远端不可达，自愈循环正在重试）。
+    pub fn is_failed(&self) -> bool {
+        *self.failed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn mark_failed(&self, reason: String) {
+        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+    }
+
+    fn mark_ok(&self) {
+        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// 启动时拉一次远端配置：有快照就合并替换，没有就用基础配置。
@@ -249,7 +281,7 @@ impl ConfigCenter {
             Ok(base) => base,
             Err(e) => {
                 let reason = e.to_string();
-                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.clone());
+                self.mark_failed(reason.clone());
                 return Ok(ReloadOutcome::Rejected {
                     version: self.version(),
                     reason,
@@ -310,7 +342,7 @@ impl ConfigCenter {
     ) -> Result<ReloadOutcome, ConfigCenterError> {
         if let Err(e) = next.validate() {
             let reason = e.to_string();
-            *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.clone());
+            self.mark_failed(reason.clone());
             return Ok(ReloadOutcome::Rejected { version, reason });
         }
         let current = self.current.load_full();
@@ -333,11 +365,54 @@ impl ConfigCenter {
         }
         self.current.store(Arc::new(next));
         *self.known_version.lock().unwrap_or_else(|e| e.into_inner()) = version;
-        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.mark_ok();
         Ok(ReloadOutcome::Reloaded {
             version,
             changed_keys: changed,
         })
+    }
+
+    /// 自愈重试：处于失败状态时每隔 `retry_interval` 自动重试一次重读，
+    /// 配置改对后自动恢复并清掉失败状态。正常状态下不做事（不轮询）。
+    pub async fn run_self_heal(
+        &self,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let mut tick = tokio::time::interval(self.retry_interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 跳过第一 tick：启动时刚 init 过，不用立刻重试。
+        tick.tick().await;
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if !self.is_failed() {
+                        continue;
+                    }
+                    match self.reload().await {
+                        Ok(ReloadOutcome::Reloaded { version, changed_keys }) => {
+                            tracing::info!(version, keys = ?changed_keys, "配置已自愈恢复");
+                        }
+                        Ok(ReloadOutcome::Unchanged) => {
+                            // 配置和当前生效的一致（可能已是改对后的值）：清掉失败状态。
+                            self.mark_ok();
+                            tracing::info!("配置已自愈恢复（无变化）");
+                        }
+                        Ok(ReloadOutcome::Rejected { reason, .. }) => {
+                            tracing::warn!(%reason, "配置仍不可用，继续重试");
+                        }
+                        Ok(ReloadOutcome::RestartRequired { keys, .. }) => {
+                            tracing::warn!(keys = ?keys, "配置有不可热更新项变化，需重启生效");
+                        }
+                        Err(e) => {
+                            self.mark_failed(e.to_string());
+                            tracing::warn!(error = %e, "配置自愈重试失败");
+                        }
+                    }
+                }
+                _ = &mut shutdown => break,
+            }
+        }
     }
 
     /// 监听 SIGHUP（Unix）：收到就重读配置。进程退出时随 `shutdown` 一起停。

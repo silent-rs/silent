@@ -45,6 +45,11 @@ const reloadMut = useMutation({
         <span>{{ statusQuery.data.value?.version ?? '-' }}</span>
         <span class="text-muted-foreground">最近错误</span>
         <span>{{ statusQuery.data.value?.lastError ?? '无' }}</span>
+        <span class="text-muted-foreground">状态</span>
+        <span v-if="statusQuery.data.value?.failed" class="text-destructive">
+          配置异常，自愈重试中（改对配置后自动恢复）
+        </span>
+        <span v-else>正常</span>
       </div>
     </div>
 

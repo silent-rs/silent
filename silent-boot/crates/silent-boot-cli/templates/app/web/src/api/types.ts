@@ -170,4 +170,5 @@ export interface ConfigCenterStatus {
   provider: string
   version: number
   lastError: string | null
+  failed: boolean
 }
