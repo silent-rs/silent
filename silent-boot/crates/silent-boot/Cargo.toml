@@ -1,0 +1,95 @@
+[package]
+name = "silent-boot"
+description = "基于 Silent 的全栈快速开发框架"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["sqlite", "cli", "openapi", "compression"]
+sqlite = ["sea-orm/sqlx-sqlite", "sea-orm-migration/sqlx-sqlite"]
+# MySQL 与 PostgreSQL 交给 SeaORM 负责：框架只保证带这两个 feature 时能编译（D14）。
+mysql = ["sea-orm/sqlx-mysql", "sea-orm-migration/sqlx-mysql"]
+postgres = ["sea-orm/sqlx-postgres", "sea-orm-migration/sqlx-postgres"]
+# 响应压缩（gzip、brotli）。
+compression = ["silent/compression"]
+# Swagger UI 和 openapi.json，基于 silent-openapi。
+openapi = ["dep:silent-openapi", "dep:utoipa"]
+# 命令行解析和 `migrate` 子命令。生产镜像里的迁移 Job 也要用它，所以默认开启。
+cli = ["dep:clap", "dep:libc"]
+# 认证与 RBAC：argon2 密码、Cookie 支持、令牌哈希存储。系统表由框架迁移创建（见 docs/design.md §7）。
+auth = ["silent/security", "silent/session", "dep:sha2", "dep:getrandom", "dep:saysion", "dep:postcard", "dep:base64"]
+# OIDC client：授权码流程 + PKCE，回调后签发本站令牌。
+oidc = ["auth", "dep:openidconnect"]
+# JWT 访问令牌：access token 改签 JWT（HS256），refresh 仍用不透明令牌存库轮换。
+# 适合 App 等没有 Cookie 的客户端：Bearer JWT 本地验签，不查库。
+jwt = ["auth", "dep:jsonwebtoken"]
+# 通用数据管理：按库结构动态增删改查业务表（/api/data/*）。需要登录鉴权，故依赖 auth；
+# 表结构发现复用 codegen 的 sea-schema 发现逻辑。
+data-admin = ["auth", "codegen"]
+# 配置中心：多 Provider 配置分发与热更新（M4）。默认不开，开启后 AppState.config 可热替换。
+config-center = ["dep:arc-swap", "dep:reqwest"]
+# `generate entity`：sea-orm-codegen 和库结构发现。只在开发时需要，默认不开。
+# 体积数据见 docs/m0-verification.md 的 V17。
+codegen = ["cli", "dep:sea-orm-codegen", "dep:sea-schema", "dep:sqlx", "dep:tera", "dep:reqwest"]
+
+[dependencies]
+silent.workspace = true
+sea-orm.workspace = true
+futures.workspace = true
+rust-embed.workspace = true
+validator.workspace = true
+tracing-subscriber.workspace = true
+mime_guess.workspace = true
+silent-openapi = { workspace = true, optional = true }
+utoipa = { workspace = true, optional = true }
+sea-orm-migration.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "process", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+log.workspace = true
+scru128.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+toml.workspace = true
+clap = { workspace = true, optional = true }
+arc-swap = { workspace = true, optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+libc = { version = "0.2", optional = true }
+sha2 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+openidconnect = { workspace = true, optional = true }
+jsonwebtoken = { workspace = true, optional = true }
+saysion = { version = "0.5", optional = true }
+postcard = { version = "1", features = ["use-std"], optional = true }
+base64 = { version = "0.22", optional = true }
+sea-orm-codegen = { workspace = true, optional = true }
+sea-schema = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+tera = { version = "2.4", features = ["glob_fs"], optional = true }
+
+[dev-dependencies]
+silent = { workspace = true, features = ["static", "test"] }
+# 集成测试要启动真实的二进制并读它的输出。
+tokio = { workspace = true, features = ["io-util", "process"] }
+tempfile = "3"
+rust-embed = "8"
+# OIDC mock IdP 测试：生成 RSA 密钥签 ID Token。
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+base64 = "0.22"
+tera = { version = "2.4", features = ["glob_fs"] }
+
+# 验证用的小应用：演示子命令命中后不启动服务。M1 会换成脚手架模板里的 main.rs。
+[[bin]]
+name = "sb-sample"
+path = "src/bin/sb_sample.rs"
+required-features = ["cli"]
+[lints.rust]
+unsafe_code = "warn"

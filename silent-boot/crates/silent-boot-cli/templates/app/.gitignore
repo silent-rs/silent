@@ -1,0 +1,4 @@
+/target
+/data
+# 本地真实配置（由 app.toml.template 生成后填入），不进仓库
+/config/app.toml

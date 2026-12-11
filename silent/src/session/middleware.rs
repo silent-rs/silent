@@ -80,17 +80,33 @@ where
                     })?
             };
         req.extensions_mut().insert(session.clone());
-        let session_copied = session.clone();
-        if !session_key_exists {
+        // handler 通过 sessions_mut() 改的是请求扩展里的 Session 克隆；
+        // 调用前留一份引用，调用后检查它是否被改动。
+        let session_ref = session.clone();
+        let mut res = next.call(req).await?;
+        // handler 可能通过 sessions_mut() 修改了 Session（登录态写入等）：
+        // 有变更时回写存储，并确保响应带上 session Cookie。
+        let mut session_changed = false;
+        let mut new_cookie_value: Option<String> = None;
+        if let Some(current) = res.extensions().get::<Session>() {
+            if current.data_changed() {
+                session_changed = true;
+                new_cookie_value = session_store.store_session(current.clone()).await?;
+            }
+        } else if session_ref.data_changed() {
+            session_changed = true;
+            new_cookie_value = session_store.store_session(session_ref.clone()).await?;
+        }
+        if !session_key_exists || session_changed {
+            let value = new_cookie_value.unwrap_or_else(|| cookie_value.clone());
             cookies.add(
-                Cookie::build(("silent-web-session", cookie_value))
+                Cookie::build(("silent-web-session", value))
                     .max_age(cookie::time::Duration::hours(2))
                     .secure(true),
             );
         }
-        let mut res = next.call(req).await?;
         if res.extensions().get::<Session>().is_none() {
-            res.extensions_mut().insert(session_copied);
+            res.extensions_mut().insert(session_ref);
         }
         if res.extensions().get::<CookieJar>().is_none() {
             res.extensions_mut().insert(cookies);
