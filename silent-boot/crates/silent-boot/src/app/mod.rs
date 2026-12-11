@@ -471,6 +471,7 @@ impl AppBuilder {
 }
 
 /// 装配中间件和路由，还没注入状态。
+#[allow(clippy::too_many_arguments)]
 fn assemble(
     config: &AppConfig,
     #[cfg(feature = "openapi")] openapi: Option<silent_openapi::openapi::OpenApi>,

@@ -1340,10 +1340,13 @@ async fn delete_config(
 
 // ---------- 配置中心 ----------
 #[cfg(feature = "config-center")]
+type ConfigCenterState = Option<Arc<crate::config_center::ConfigCenter>>;
+
+#[cfg(feature = "config-center")]
 async fn config_center_status(
     (State(service), State(center), user): (
         State<Arc<AuthService>>,
-        State<Option<Arc<crate::config_center::ConfigCenter>>>,
+        State<ConfigCenterState>,
         CurrentUser,
     ),
 ) -> Result<Envelope<ConfigCenterStatusDto>> {
