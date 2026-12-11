@@ -18,7 +18,7 @@
 //!
 //! etcd/Nacos 的原生客户端留待后续按需加 Provider 实现，trait 不变。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
