@@ -78,6 +78,7 @@ impl MigratorTrait for FrameworkMigrator {
         vec![
             Box::new(framework::m20261125_000001_create_sb_migration_log::Migration),
             Box::new(framework::m20261126_000001_create_sys_tables::Migration),
+            Box::new(framework::m20261210_000001_create_config_snapshot::Migration),
         ]
     }
 
