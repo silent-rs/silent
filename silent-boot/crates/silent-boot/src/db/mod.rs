@@ -6,6 +6,7 @@
 //!   加锁后统一执行。
 
 pub mod connect;
+pub mod entity;
 pub mod lock;
 pub mod migrate;
 

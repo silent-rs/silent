@@ -107,6 +107,8 @@ pub struct AppConfig {
     pub rbac: RbacConfig,
     /// `[config_center]`。启用 `config-center` feature 时生效；没启用时这个段只做配置校验。
     pub config_center: ConfigCenterConfig,
+    /// `[scheduler]`。启用 `scheduler` feature 时生效；没启用时这个段只做配置校验。
+    pub scheduler: SchedulerConfig,
 }
 
 /// `[app]`
@@ -631,6 +633,67 @@ impl ConfigCenterConfig {
     }
 }
 
+/// `[scheduler]`：定时任务调度。见 `docs/design.md` §9.2。
+///
+/// 任务定义在 `sys_job` 表里（`cron` + `handler` 名字），处理函数由应用在启动时
+/// 注册（`AppBuilder::jobs`）。没注册处理函数、或没启用 `scheduler` feature 时不调度。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SchedulerConfig {
+    /// 是否启用调度。默认 `false`。
+    pub enabled: bool,
+    /// 本实例标识。留空时取 `INSTANCE_ID` 环境变量，再缺省用主机名或 `pid-<pid>`。
+    pub instance: String,
+    /// 每轮扫描 `sys_job` 的间隔。默认 5 秒。
+    pub scan_interval: Duration,
+    /// 抢锁等待：到点后最多等多久拿锁。默认 0（拿不到立刻跳过本轮）。
+    pub lock_timeout: Duration,
+    /// 租约时长：执行期间每隔租约的三分之一续租一次。默认 60 秒。
+    pub lease: Duration,
+}
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            instance: String::new(),
+            scan_interval: Duration::from_secs(5),
+            lock_timeout: Duration::from_secs(0),
+            lease: Duration::from_secs(60),
+        }
+    }
+}
+impl SchedulerConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        check_non_zero("scheduler.scan_interval", self.scan_interval)?;
+        check_non_zero("scheduler.lease", self.lease)?;
+        Ok(())
+    }
+    /// 本实例标识：配置里写了就用配置的，没写时取环境变量/主机名/pid。
+    pub fn instance_or_default(&self) -> String {
+        let configured = self.instance.trim();
+        if !configured.is_empty() {
+            return configured.to_owned();
+        }
+        if let Ok(value) = std::env::var("INSTANCE_ID") {
+            let value = value.trim().to_owned();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+        if let Ok(value) = std::env::var("HOSTNAME") {
+            let value = value.trim().to_owned();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| format!("pid-{}", std::process::id()))
+    }
+}
+
 /// 解析 `trusted_proxies` 的一项：单个 IP 或 CIDR（`10.0.0.0/8`）。返回规范化后的
 /// `(网络地址, 前缀长度)`，IP 不合法时是 `None`。IPv6 只支持单个地址和 `/128` 形式的前缀。
 pub fn parse_ip_or_cidr(text: &str) -> Option<(std::net::IpAddr, u32)> {
@@ -788,6 +851,7 @@ impl AppConfig {
         self.auth.validate()?;
         self.rbac.validate()?;
         self.config_center.validate()?;
+        self.scheduler.validate()?;
         Ok(())
     }
 

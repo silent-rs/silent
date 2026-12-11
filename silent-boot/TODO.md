@@ -80,7 +80,7 @@
 5. [x] 模板可覆盖：生成器模板抽为 tera 文件（`src/cli/templates/*.tera`，编译进 crate），`--templates <dir>` 时同名文件覆盖内置模板
 6. [x] 对示例库 10 张表生成后 `cargo check` 通过；重复生成不破坏手改内容（本地验收：article + product + category/tag/order_item/customer/supplier/warehouse/shipment/review 共 10 张业务表走完 `migrate generate --table` → `migrate up` → `generate entity` → `generate module`，`cargo check`/`clippy` 干净，`silent-boot check` 33 文件无问题，重复生成全部 kept；验收产物未提交进仓库，demo 改为本地用 CLI 生成验证（见 docs/demo.md），CI 的 example 作业现场生成再验证）
 7. [x] "文章管理"从建表到联调端到端通过（本地验收：登录后 POST/GET/PUT/DELETE /api/articles 与 /api/products 均实测通过，审计字段写真实用户 ID，软删除后列表不返回）
-## M4 配置中心与开发体验（进行中，分支 `feature/m4-config-center`，叠加在 M3 之上）
+## M4 配置中心与开发体验（已完成，分支 `feature/m4-config-center`，PR #244 已合并到 `feature/fullstack-framework`）
 完成标准见 `PLAN.md` §5。逐条对照：
 1. [x] 配置分层合并优先级单测：默认值 < 文件 < 环境变量 < 远端快照（config 模块单测 + config_center 测试）
 2. [x] 配置中心 Provider 抽象与多实现：`none`（默认）/ `builtin`（数据库快照，带版本与发布记录）/ `file`（本地文件监听）/ `http`（HTTP 拉取，对接任意配置服务）；etcd/Nacos 原生客户端留待后续按需加
@@ -90,3 +90,15 @@
 6. [x] 配置中心管理接口与页面：状态查询、发布快照、按版本回滚（`system:config-center:*`，ConfigCenterView）
 7. [x] OpenAPI → TS 类型同步：`generate openapi-types` 从运行服务拉 openapi.json 并调用 openapi-typescript 生成 schema.d.ts
 8. [ ] 模板热更新（`Tera::full_reload`）：设计列在 M4，优先级最低，待做
+> 注：M4 后期按用户意见改为「配置不落库」：删除 DB 快照表与发布/回滚接口，改为文件/环境变量为配置源 + `bin reload`（SIGHUP）重读 + 失败自愈重试（`30374e9`）。上文第 2/3/4/6 项的 builtin 快照、轮询热更新、本地缓存、发布回滚已废弃，以 `config_center.rs` 现行实现为准。
+
+## M5 分布式部署与可观测性（进行中，分支 `feature/m5-distributed`，叠加在 M4 之上）
+完成标准见 `PLAN.md` §5。设计依据 `docs/design.md` §9。逐条对照：
+1. [x] 任务调度与互斥：框架层 cron 调度（`src/scheduler.rs`，不依赖 Silent scheduler 的私有 Storage），到点先抢 `sb_locks` 租约锁（锁名 `job:<id>`，复用 `db::lock` 并新增续租），抢到才执行并写 `sys_job_log`；`mutex=1` 全集群一次、`mutex=2` 每节点一次；执行期间定时续租，结束释放。双实例计数验证只执行一次（`tests/scheduler.rs`，V11）；管理接口 `/api/system/job` CRUD + 日志查询（`tests/job_admin.rs`）
+2. [x] 实例标识统一：`[scheduler] instance` → `INSTANCE_ID` 环境变量 → 主机名 → `pid-<pid>`（`config::SchedulerConfig::instance_or_default`），调度锁 owner 与启动日志沿用同一取值；迁移锁的 `default_instance` 仍是独立实现（后续可统一）。指标标签随监控页补（第 7 项）
+3. [x] 多副本验证：同进程双 `App` 实例共享同一数据库文件，端到端验证令牌互通、权限变更传播、cluster 任务只执行一次（`tests/replicas.rs`）
+4. [x] 滚动发布演练：先迁移后滚动（迁移 Job 先行 → 逐副本替换）；`/readyz` 在待执行迁移时返回 503、旧副本在库比版本新时照常就绪（D15）；关停排空开关（`Readiness::mark_draining`，`App::serve` 收到 shutdown 时先置位再排空），SIGTERM 路径由 Silent `with_shutdown` 排空在途请求。演练测试 `tests/rolling.rs`；真实滚动重启 0 个 5xx 待部署产物（第 5/6 项）就绪后在 compose/kind 上实测
+5. [ ] 部署产物：脚手架模板补 `Dockerfile`（三阶段：前端构建 → musl 静态编译 → distroless、非 root）与 `deploy/compose.yaml`（app 可 `--scale`、db、caddy、健康检查用 `healthcheck` 子命令）；镜像体积记录
+6. [ ] K8s 清单：`deploy/k8s/`（Deployment、Service、Ingress、ConfigMap/Secret、探针、迁移 Job）；在 kind 或 k3s 上部署成功并记录结果
+7. [ ] 监控页：系统监控页面（在线用户已有，补定时任务列表/执行日志、服务监控）；指标走 Silent `metrics`，实例标签带 `INSTANCE_ID`
+8. [ ] 已知限制写入文档：单机限流总额、WebSocket/SSE 跨副本、SQLite 不支持多副本共享写入（design.md §9.5）

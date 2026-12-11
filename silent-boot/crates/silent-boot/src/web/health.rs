@@ -1,6 +1,7 @@
 //! 运维端点：`/healthz` 报告进程活着，`/readyz` 报告能不能接流量。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 use silent::extractor::State;
@@ -17,6 +18,9 @@ pub struct Readiness {
     db: DbRegistry,
     framework: AnyMigrator,
     app: AnyMigrator,
+    /// 进程内开关：收到关停信号后置位，`/readyz` 立刻返回 503，
+    /// 让负载均衡先把流量摘走，再排空在途请求（滚动发布顺序，见 design.md §9.3）。
+    draining: Arc<AtomicBool>,
 }
 
 impl Readiness {
@@ -30,11 +34,28 @@ impl Readiness {
             db,
             framework: framework.into(),
             app: app.into(),
+            draining: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// 置为排空状态：之后 `/readyz` 一律 503。关停时由启动器调用。
+    pub fn mark_draining(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+    }
+
+    /// 是否已进入排空状态。
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
     }
 
     /// 逐项检查，把不满足的原因都收齐。
     pub async fn check(&self) -> ReadinessReport {
+        if self.is_draining() {
+            return ReadinessReport {
+                ready: false,
+                reasons: vec!["draining: process is shutting down".to_owned()],
+            };
+        }
         let mut reasons = Vec::new();
         if let Err(e) = self.db.ping_all().await {
             reasons.push(format!("database: {e}"));

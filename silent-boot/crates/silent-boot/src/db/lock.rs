@@ -63,6 +63,13 @@ pub struct LockGuard {
 }
 
 impl LockGuard {
+    /// 续租：把租约往后延 `lease`。锁已被别人接管（行不存在或持有者变了）时返回 `false`。
+    ///
+    /// 长任务执行期间定时调用，避免租约到期后被别的实例接管、同一任务跑两遍。
+    pub async fn renew(&self, lease: Duration) -> Result<bool, LockError> {
+        Ok(renew(&self.db, &self.name, &self.owner, lease).await?)
+    }
+
     /// 释放锁，等释放完成才返回。
     ///
     /// 命令执行完进程可能马上退出：那时 Drop 里排给运行时的后台任务不一定来得及跑，
@@ -194,6 +201,23 @@ async fn try_acquire(
         )
         .to_owned();
     Ok(db.execute(&update).await?.rows_affected() > 0)
+}
+
+/// 续租一次：只有持有者本人能把自己的租约往后延。返回是否续租成功。
+pub async fn renew(
+    db: &DatabaseConnection,
+    name: &str,
+    owner: &str,
+    lease: Duration,
+) -> Result<bool, DbErr> {
+    let lease_until = unix_now() + lease.as_secs() as i64;
+    let stmt = Query::update()
+        .table(Alias::new(LOCK_TABLE))
+        .values([(Alias::new("lease_until"), Expr::val(lease_until))])
+        .and_where(Expr::col(Alias::new("name")).eq(name.to_owned()))
+        .and_where(Expr::col(Alias::new("owner")).eq(owner.to_owned()))
+        .to_owned();
+    Ok(db.execute(&stmt).await?.rows_affected() > 0)
 }
 
 async fn release(db: &DatabaseConnection, name: &str, owner: &str) -> Result<(), DbErr> {

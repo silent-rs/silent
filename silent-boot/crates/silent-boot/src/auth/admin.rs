@@ -8,6 +8,7 @@
 //! - 字典：`system:dict:list/create/update/delete`
 //! - 日志：`system:log:list`（操作日志与登录日志共用）
 //! - 参数：`system:config:list/create/update/delete`
+//! - 定时任务：`system:job:list/create/update/delete`，执行日志 `system:job:list`（与列表共用）
 //! - 配置中心：`system:config-center:list/publish`（仅 config-center + auth 时）
 //! - 在线用户：`system:online:list`、`system:online:force-logout`
 //!
@@ -18,8 +19,9 @@ use super::entity::{
     sys_operation_log, sys_role, sys_user, sys_user_token,
 };
 use super::service::{
-    AuthService, ConfigPatch, DictDataPatch, DictTypePatch, GroupPatch, MenuPatch, NewConfig,
-    NewDictData, NewDictType, NewGroup, NewMenu, NewRole, NewUser, RolePatch, UserPatch,
+    AuthService, ConfigPatch, DictDataPatch, DictTypePatch, GroupPatch, JobPatch, MenuPatch,
+    NewConfig, NewDictData, NewDictType, NewGroup, NewJob, NewMenu, NewRole, NewUser, RolePatch,
+    UserPatch,
 };
 use super::user::CurrentUser;
 use crate::web::Created;
@@ -551,6 +553,102 @@ pub struct UpdateConfigDto {
     pub config_value: Option<String>,
     pub remark: Option<String>,
 }
+/// 定时任务视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobDto {
+    pub id: String,
+    pub name: String,
+    pub cron: String,
+    pub handler: String,
+    /// 1 全集群一次，2 每节点一次。
+    pub mutex: i8,
+    /// 1 启用，0 停用。
+    pub status: i8,
+    pub remark: Option<String>,
+    pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
+}
+impl From<&crate::db::entity::sys_job::Model> for JobDto {
+    fn from(m: &crate::db::entity::sys_job::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            cron: m.cron.clone(),
+            handler: m.handler.clone(),
+            mutex: m.mutex,
+            status: m.status,
+            remark: m.remark.clone(),
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
+/// 创建定时任务请求。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateJobDto {
+    #[validate(length(min = 1, max = 128))]
+    pub name: String,
+    #[validate(length(min = 1, max = 128))]
+    pub cron: String,
+    #[validate(length(min = 1, max = 128))]
+    pub handler: String,
+    /// 1 全集群一次，2 每节点一次。不传默认 1。
+    pub mutex: Option<i8>,
+    /// 1 启用，0 停用。不传默认 1。
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+/// 更新定时任务请求（None 表示不改）。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateJobDto {
+    #[validate(length(min = 1, max = 128))]
+    pub name: Option<String>,
+    #[validate(length(min = 1, max = 128))]
+    pub cron: Option<String>,
+    #[validate(length(min = 1, max = 128))]
+    pub handler: Option<String>,
+    pub mutex: Option<i8>,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+/// 任务执行日志视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobLogDto {
+    pub id: String,
+    pub job_id: Option<String>,
+    pub job_name: Option<String>,
+    pub handler: Option<String>,
+    /// success / failed / skipped。
+    pub status: String,
+    pub error_message: Option<String>,
+    pub started_at: NaiveDateTime,
+    pub finished_at: Option<NaiveDateTime>,
+}
+impl From<&crate::db::entity::sys_job_log::Model> for JobLogDto {
+    fn from(m: &crate::db::entity::sys_job_log::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            job_id: m.job_id.clone(),
+            job_name: m.job_name.clone(),
+            handler: m.handler.clone(),
+            status: m.status.clone(),
+            error_message: m.error_message.clone(),
+            started_at: m.started_at,
+            finished_at: m.finished_at,
+        }
+    }
+}
+/// 任务日志列表查询参数。
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct JobLogQueryDto {
+    /// 按任务 id 过滤。不传查全部。
+    pub job_id: Option<String>,
+}
 /// 配置中心状态视图。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -643,6 +741,13 @@ pub fn routes(
                         .get(list_configs)
                         .post(create_config)
                         .append(Route::new("<id>").put(update_config).delete(delete_config)),
+                )
+                .append(
+                    Route::new("job")
+                        .get(list_jobs)
+                        .post(create_job)
+                        .append(Route::new("<id>").put(update_job).delete(delete_job))
+                        .append(Route::new("log").get(list_job_logs)),
                 )
                 .append(config_center_node())
                 .append(
@@ -1324,6 +1429,92 @@ async fn delete_config(
     user.require("system:config:delete")?;
     service.delete_config(&id, &user.user_id).await?;
     Ok(Envelope::ok(serde_json::Value::Null))
+}
+// ---------- 定时任务 ----------
+async fn list_jobs(
+    (State(service), user): (State<Arc<AuthService>>, CurrentUser),
+) -> Result<Envelope<Vec<JobDto>>> {
+    user.require("system:job:list")?;
+    let rows = service.list_jobs().await?;
+    Ok(Envelope::ok(rows.iter().map(JobDto::from).collect()))
+}
+async fn create_job(
+    (State(service), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        ValidatedJson<CreateJobDto>,
+        CurrentUser,
+    ),
+) -> Result<Created<JobDto>> {
+    user.require("system:job:create")?;
+    let created = service
+        .create_job(
+            &NewJob {
+                name: input.name.clone(),
+                cron: input.cron.clone(),
+                handler: input.handler.clone(),
+                mutex: input.mutex.unwrap_or(1),
+                status: input.status.unwrap_or(1),
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Created(Envelope::created(JobDto::from(&created))))
+}
+async fn update_job(
+    (State(service), silent::extractor::Path(id), ValidatedJson(input), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        ValidatedJson<UpdateJobDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<JobDto>> {
+    user.require("system:job:update")?;
+    let updated = service
+        .update_job(
+            &id,
+            &JobPatch {
+                name: input.name.clone(),
+                cron: input.cron.clone(),
+                handler: input.handler.clone(),
+                mutex: input.mutex,
+                status: input.status,
+                remark: input.remark.clone(),
+            },
+            &user.user_id,
+        )
+        .await?;
+    Ok(Envelope::ok(JobDto::from(&updated)))
+}
+async fn delete_job(
+    (State(service), silent::extractor::Path(id), user): (
+        State<Arc<AuthService>>,
+        silent::extractor::Path<String>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<serde_json::Value>> {
+    user.require("system:job:delete")?;
+    service.delete_job(&id, &user.user_id).await?;
+    Ok(Envelope::ok(serde_json::Value::Null))
+}
+async fn list_job_logs(
+    (State(service), page, ValidatedQuery(query), user): (
+        State<Arc<AuthService>>,
+        Page,
+        ValidatedQuery<JobLogQueryDto>,
+        CurrentUser,
+    ),
+) -> Result<Envelope<PageResult<JobLogDto>>> {
+    user.require("system:job:list")?;
+    let result = service
+        .list_job_logs(query.job_id.as_deref(), &page.0)
+        .await?;
+    Ok(Envelope::ok(PageResult {
+        page: result.page,
+        page_size: result.page_size,
+        total: result.total,
+        items: result.items.iter().map(JobLogDto::from).collect(),
+    }))
 }
 
 // ---------- 配置中心 ----------
