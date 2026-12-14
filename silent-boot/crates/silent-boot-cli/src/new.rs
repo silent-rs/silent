@@ -245,32 +245,53 @@ mod tests {
             target: PathBuf::from("/nowhere/demo"),
         }
     }
-    /// 模板登记的 dist 文件必须与磁盘上的构建产物一一对应：
-    /// 漏登记会让生成的应用缺文件（页面没样式），重复登记会让后者覆盖前者。
+    /// 生成结果必须包含模板目录里的每个文件（映射后），且路径不重复：
+    /// 漏文件会让生成的应用缺东西（页面没样式），重复路径会让后者覆盖前者。
+    /// 登记列表由 build.rs 自动生成，这里守的是「生成结果完整」这一层。
     #[test]
-    fn dist_templates_match_disk() {
+    fn scaffold_covers_every_template_file() {
         use std::collections::BTreeSet;
-        let registered: BTreeSet<String> = crate::templates::app()
+        let files = scaffold(&options(
+            "demo",
+            Database::Sqlite,
+            DependencySource::Published,
+        ))
+        .expect("scaffold");
+        let generated: BTreeSet<String> = files
             .iter()
-            .filter(|t| t.path.starts_with("web/dist/"))
-            .map(|t| t.path.to_owned())
+            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
             .collect();
-        let dist_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/app/web/dist");
-        let mut on_disk = BTreeSet::new();
+        assert_eq!(
+            generated.len(),
+            files.len(),
+            "生成路径不能重复: {generated:?}"
+        );
+        let template_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/app");
+        let mut expected = BTreeSet::new();
         fn walk(dir: &Path, base: &Path, out: &mut BTreeSet<String>) {
-            for entry in std::fs::read_dir(dir).expect("read dist dir") {
-                let entry = entry.expect("dist entry");
+            for entry in std::fs::read_dir(dir).expect("read template dir") {
+                let entry = entry.expect("template entry");
                 let path = entry.path();
                 if path.is_dir() {
                     walk(&path, base, out);
                 } else {
-                    let rel = path.strip_prefix(base).expect("dist rel path");
-                    out.insert(format!("web/dist/{}", rel.display()));
+                    let rel = path
+                        .strip_prefix(base)
+                        .expect("template rel path")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    // 唯一例外：config/app.toml.template 生成为 config/app.toml。
+                    let generated = if rel == "config/app.toml.template" {
+                        "config/app.toml".to_owned()
+                    } else {
+                        rel
+                    };
+                    out.insert(generated);
                 }
             }
         }
-        walk(&dist_dir, &dist_dir, &mut on_disk);
-        assert_eq!(registered, on_disk, "templates.rs 登记与磁盘 dist 文件不一致");
+        walk(&template_root, &template_root, &mut expected);
+        assert_eq!(generated, expected, "生成结果与模板目录文件不一致");
     }
 
     #[test]
