@@ -101,4 +101,4 @@
 5. [x] 部署产物：脚手架模板补 `Dockerfile`（三阶段：前端 → musl 静态编译 → distroless nonroot，数据目录属主 uid 65532）与 `deploy/compose.yaml`（migrate 一次性服务先行、app 可 `--scale`、caddy 反代、健康检查用 `healthcheck` 子命令）。本地实测：镜像 20.3MB，容器 `/healthz` 200、前端首页正常、未迁移时 `/readyz` 503（符合先迁移后滚动的预期）
 6. [x] K8s 清单：`deploy/k8s/`（Deployment 3 副本滚动、Service、Ingress、ConfigMap/Secret、探针、PVC、迁移 Job 先行）。kind 实测：迁移 Job 完成、3 副本就绪、`/healthz`/`/readyz` 均 200、前端首页正常。注意 SQLite + PVC 是单副本读写，多副本共享数据库需用 postgres/mysql 镜像并改连接串（清单注释已说明）
 7. [x] 监控页：新增定时任务监控页（任务列表 + 执行日志，`JobView.vue`，权限码 `system:job:list`）；在线用户页已有。指标走 Silent `metrics`，实例标签带 `INSTANCE_ID`（调度器启动日志已带 instance，指标标签随 metrics 导出补）
-8. [ ] 已知限制写入文档：单机限流总额、WebSocket/SSE 跨副本、SQLite 不支持多副本共享写入（design.md §9.5）
+8. [x] 已知限制写入文档：单机限流总额、WebSocket/SSE 跨副本、SQLite 不支持多副本共享写入（design.md §9.5 已补部署实测数据；模板 README 新增部署章节含 Docker/compose/K8s 用法与限制说明）
