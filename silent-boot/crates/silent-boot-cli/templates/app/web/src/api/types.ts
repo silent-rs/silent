@@ -172,3 +172,27 @@ export interface ConfigCenterStatus {
   lastError: string | null
   failed: boolean
 }
+export interface JobItem {
+  id: string
+  name: string
+  cron: string
+  handler: string
+  /** 1 全集群一次，2 每节点一次。 */
+  mutex: number
+  /** 1 启用，0 停用。 */
+  status: number
+  remark: string | null
+  createdAt: string
+  updatedAt: string
+}
+export interface JobLogItem {
+  id: string
+  jobId: string | null
+  jobName: string | null
+  handler: string | null
+  /** success / failed / skipped。 */
+  status: string
+  errorMessage: string | null
+  startedAt: string
+  finishedAt: string | null
+}
