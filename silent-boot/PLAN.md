@@ -1,6 +1,6 @@
 # silent-boot · 总体规划
 
-> 状态：**已确认，M0–M4 完成（PR #236 框架主线，#239/#242/#244 已合并），M5 进行中** ｜ 编写日期：2026-11-25
+> 状态：**已确认，M0–M5 完成（PR #236 框架主线，#239/#242/#244/#245 已合并或待合并），M6 待启动** ｜ 编写日期：2026-11-25
 > 技术方案：[design.md](docs/design.md) ｜ 验证记录：[m0-verification.md](docs/m0-verification.md) ｜ 任务清单：[TODO.md](TODO.md)
 >
 > silent-boot 是基于 Silent 的全栈快速开发框架。它先放在 Silent 仓库里，以嵌套 workspace 的形式开发：目录 `silent-boot/`，有自己的 `Cargo.toml` 和锁文件，不进外层 workspace。是否拆成独立仓库，M1 之后再决定。
@@ -14,7 +14,7 @@
 > v0.8 变更：数据库能力全部交给 SeaORM（D14），框架只用 SQLite 做自动化测试；M0 的验证项全部有结论，转入 M1。
 > v0.9 变更：M1 完成。启动器、配置、统一响应与错误、迁移子命令、`new`、`dev`、`generate module` 的第一步都落地，逐条对照在 `docs/m1-verification.md`；D15 记下滚动发布时对待执行迁移的定义。
 > v0.10 变更：`dev` 在终端里是分栏面板（左边重启、执行迁移、回退迁移、看迁移状态，右边日志），`--plain` 换回直接打印；`migrate down --steps N` 落地（只回退应用迁移，只在开发环境可用）。M4 的“`dev` 增强”里浏览器刷新、错误覆盖层、面板已在 M1 之后做掉，剩下 OpenAPI 到 TS 类型同步。
-> v0.11 变更：M2（认证与 RBAC，含 OIDC client）、M3（代码生成 CLI）、M4（配置中心与开发体验，PR #244）完成并合并到 `feature/fullstack-framework`；框架分支已 rebase 到 `main` v2.16.3，saysion 适配 0.5，MSRV 同步为 1.95。M5（分布式部署与可观测性）在 `feature/m5-distributed` 上启动。
+> v0.11 变更：M2（认证与 RBAC，含 OIDC client）、M3（代码生成 CLI）、M4（配置中心与开发体验，PR #244）完成并合并到 `feature/fullstack-framework`；框架分支已 rebase 到 `main` v2.16.3，saysion 适配 0.5，MSRV 同步为 1.95。M5（分布式部署与可观测性，PR #245）在 `feature/m5-distributed` 上完成：任务调度互斥、多副本验证、滚动发布演练、Docker/compose/K8s 部署产物、任务监控页。
 
 ## 1. 背景与定位
 
