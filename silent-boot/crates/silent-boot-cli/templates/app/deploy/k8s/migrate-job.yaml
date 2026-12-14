@@ -1,0 +1,46 @@
+# 迁移 Job：先迁移后滚动。同一镜像执行 migrate up，跑完即退出。
+# 用法：
+#   kubectl apply -f deploy/k8s/migrate-job.yaml
+#   kubectl wait --for=condition=complete job/{{ name }}-migrate --timeout=300s
+#   kubectl apply -f deploy/k8s/app.yaml
+# 重跑迁移前先删旧 Job：kubectl delete job {{ name }}-migrate
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ name }}-migrate
+  labels:
+    app: {{ name }}
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app: {{ name }}
+        job: migrate
+    spec:
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ name }}-data
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: "{{ name }}:latest"
+          imagePullPolicy: IfNotPresent
+          args: ["migrate", "up"]
+          envFrom:
+            - configMapRef:
+                name: {{ name }}-config
+            - secretRef:
+                name: {{ name }}-secret
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"

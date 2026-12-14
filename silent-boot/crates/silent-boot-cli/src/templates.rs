@@ -293,6 +293,14 @@ pub(crate) fn app() -> Vec<Template> {
             "deploy/Caddyfile",
             include_str!("../templates/app/deploy/Caddyfile"),
         ),
+        (
+            "deploy/k8s/app.yaml",
+            include_str!("../templates/app/deploy/k8s/app.yaml"),
+        ),
+        (
+            "deploy/k8s/migrate-job.yaml",
+            include_str!("../templates/app/deploy/k8s/migrate-job.yaml"),
+        ),
     ];
     files
         .into_iter()
