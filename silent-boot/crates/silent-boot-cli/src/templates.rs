@@ -284,6 +284,15 @@ pub(crate) fn app() -> Vec<Template> {
             "tests/api.rs",
             include_str!("../templates/app/tests/api.rs"),
         ),
+        ("Dockerfile", include_str!("../templates/app/Dockerfile")),
+        (
+            "deploy/compose.yaml",
+            include_str!("../templates/app/deploy/compose.yaml"),
+        ),
+        (
+            "deploy/Caddyfile",
+            include_str!("../templates/app/deploy/Caddyfile"),
+        ),
     ];
     files
         .into_iter()
