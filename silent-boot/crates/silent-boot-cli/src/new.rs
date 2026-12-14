@@ -245,6 +245,33 @@ mod tests {
             target: PathBuf::from("/nowhere/demo"),
         }
     }
+    /// 模板登记的 dist 文件必须与磁盘上的构建产物一一对应：
+    /// 漏登记会让生成的应用缺文件（页面没样式），重复登记会让后者覆盖前者。
+    #[test]
+    fn dist_templates_match_disk() {
+        use std::collections::BTreeSet;
+        let registered: BTreeSet<String> = crate::templates::app()
+            .iter()
+            .filter(|t| t.path.starts_with("web/dist/"))
+            .map(|t| t.path.to_owned())
+            .collect();
+        let dist_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/app/web/dist");
+        let mut on_disk = BTreeSet::new();
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).expect("read dist dir") {
+                let entry = entry.expect("dist entry");
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    let rel = path.strip_prefix(base).expect("dist rel path");
+                    out.insert(format!("web/dist/{}", rel.display()));
+                }
+            }
+        }
+        walk(&dist_dir, &dist_dir, &mut on_disk);
+        assert_eq!(registered, on_disk, "templates.rs 登记与磁盘 dist 文件不一致");
+    }
 
     #[test]
     fn package_names_are_checked() {

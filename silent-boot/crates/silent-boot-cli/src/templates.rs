@@ -277,8 +277,8 @@ pub(crate) fn app() -> Vec<Template> {
             include_str!("../templates/app/web/dist/assets/index-DUm4E4o-.js"),
         ),
         (
-            "web/dist/assets/index-DUm4E4o-.js",
-            include_str!("../templates/app/web/dist/assets/index-DUm4E4o-.js"),
+            "web/dist/assets/index-hWmcpWHe.css",
+            include_str!("../templates/app/web/dist/assets/index-hWmcpWHe.css"),
         ),
         (
             "web/dist/assets/useMutation-CIBvJeUG.js",
