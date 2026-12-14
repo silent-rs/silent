@@ -237,7 +237,7 @@ impl Scheduler {
             let name = lock_name.clone();
             let owner = self.config.instance.clone();
             let lease = self.config.lease;
-            let interval = (lease / 3).max(Duration::from_secs(1));
+            let interval = (lease / 3).max(Duration::from_millis(10));
             let job_id = job.id.clone();
             tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(interval);

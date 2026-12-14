@@ -109,7 +109,7 @@ pub async fn acquire(
     ensure_table(db).await?;
     let deadline = Instant::now() + options.timeout;
     loop {
-        let lease_until = unix_now() + options.lease.as_secs() as i64;
+        let lease_until = unix_now_ms() + options.lease.as_millis() as i64;
         if try_acquire(db, name, owner, lease_until).await? {
             return Ok(LockGuard {
                 db: db.clone(),
@@ -130,10 +130,11 @@ pub async fn acquire(
     }
 }
 
-fn unix_now() -> i64 {
+/// 当前 Unix 时间（毫秒）。租约用毫秒算：秒级时间戳会把亚秒租约截断成 0。
+fn unix_now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
@@ -197,7 +198,7 @@ async fn try_acquire(
         .and_where(
             Expr::col(Alias::new("owner"))
                 .eq(owner.to_owned())
-                .or(Expr::col(Alias::new("lease_until")).lt(unix_now())),
+                .or(Expr::col(Alias::new("lease_until")).lt(unix_now_ms())),
         )
         .to_owned();
     Ok(db.execute(&update).await?.rows_affected() > 0)
@@ -210,7 +211,7 @@ pub async fn renew(
     owner: &str,
     lease: Duration,
 ) -> Result<bool, DbErr> {
-    let lease_until = unix_now() + lease.as_secs() as i64;
+    let lease_until = unix_now_ms() + lease.as_millis() as i64;
     let stmt = Query::update()
         .table(Alias::new(LOCK_TABLE))
         .values([(Alias::new("lease_until"), Expr::val(lease_until))])
