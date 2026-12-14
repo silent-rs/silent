@@ -20,6 +20,9 @@ pub use crate::app::{App, AppBuilder, AppState, BootError, BootResult};
 pub use crate::auth::{AuthService, CurrentUser};
 pub use crate::config::AppConfig;
 pub use crate::db::DbRegistry;
+/// 定时任务调度（`scheduler` feature）：注册表、调度器与任务上下文。
+#[cfg(feature = "scheduler")]
+pub use crate::scheduler::{JobContext, JobRegistry, Scheduler};
 pub use crate::web::pagination::paginate;
 pub use crate::web::{
     AppError, AppResult, Created, Envelope, Page, PageQuery, PageResult, ValidatedJson,

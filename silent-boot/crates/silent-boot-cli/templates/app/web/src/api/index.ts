@@ -7,6 +7,8 @@ import type {
   DictDataItem,
   DictTypeItem,
   GroupItem,
+  JobItem,
+  JobLogItem,
   LoginLogItem,
   MenuItem,
   OnlineUserItem,
@@ -119,6 +121,18 @@ export const configCenterApi = {
   status: () => api.get<ConfigCenterStatus>('/api/system/config-center'),
   reload: () =>
     api.post<{ outcome: string; version: number }>('/api/system/config-center/reload'),
+}
+export const jobApi = {
+  list: () => api.get<JobItem[]>('/api/system/job'),
+  create: (body: Record<string, unknown>) => api.post<JobItem>('/api/system/job', body),
+  update: (id: string, body: Record<string, unknown>) =>
+    api.put<JobItem>(`/api/system/job/${id}`, body),
+  remove: (id: string) => api.delete<null>(`/api/system/job/${id}`),
+  logs: (jobId?: string, page = 1, pageSize = 20) => {
+    const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+    if (jobId) qs.set('jobId', jobId)
+    return api.get<PageResult<JobLogItem>>(`/api/system/job/log?${qs}`)
+  },
 }
 export const dataApi = {
   tables: () => api.get<DataTable[]>('/api/data'),

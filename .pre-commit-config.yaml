@@ -8,6 +8,8 @@ repos:
       - id: check-merge-conflict
       - id: check-symlinks
       - id: check-yaml
+        # 脚手架模板里的 YAML 带 {{ name }} 占位符，本身不是合法 YAML（渲染后才是）。
+        exclude: ^silent-boot/crates/silent-boot-cli/templates/
       - id: end-of-file-fixer
       - id: mixed-line-ending
       - id: trailing-whitespace

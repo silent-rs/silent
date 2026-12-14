@@ -74,7 +74,7 @@ impl DependencySource {
     /// `silent-boot = …` 等号右边的写法。
     fn silent_boot_spec(&self, database: Database, target: &Path) -> String {
         let features = format!(
-            "[\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"jwt\", \"config-center\", \"{}\"]",
+            "[\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"jwt\", \"config-center\", \"scheduler\", \"{}\"]",
             database.framework_feature()
         );
         match self {
@@ -245,6 +245,54 @@ mod tests {
             target: PathBuf::from("/nowhere/demo"),
         }
     }
+    /// 生成结果必须包含模板目录里的每个文件（映射后），且路径不重复：
+    /// 漏文件会让生成的应用缺东西（页面没样式），重复路径会让后者覆盖前者。
+    /// 登记列表由 build.rs 自动生成，这里守的是「生成结果完整」这一层。
+    #[test]
+    fn scaffold_covers_every_template_file() {
+        use std::collections::BTreeSet;
+        let files = scaffold(&options(
+            "demo",
+            Database::Sqlite,
+            DependencySource::Published,
+        ))
+        .expect("scaffold");
+        let generated: BTreeSet<String> = files
+            .iter()
+            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            generated.len(),
+            files.len(),
+            "生成路径不能重复: {generated:?}"
+        );
+        let template_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/app");
+        let mut expected = BTreeSet::new();
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).expect("read template dir") {
+                let entry = entry.expect("template entry");
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    let rel = path
+                        .strip_prefix(base)
+                        .expect("template rel path")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    // 唯一例外：config/app.toml.template 生成为 config/app.toml。
+                    let generated = if rel == "config/app.toml.template" {
+                        "config/app.toml".to_owned()
+                    } else {
+                        rel
+                    };
+                    out.insert(generated);
+                }
+            }
+        }
+        walk(&template_root, &template_root, &mut expected);
+        assert_eq!(generated, expected, "生成结果与模板目录文件不一致");
+    }
 
     #[test]
     fn package_names_are_checked() {
@@ -340,7 +388,7 @@ mod tests {
         // 目录还不存在时算不出规范路径，退回到按字面算相对路径。
         assert_eq!(
             deps.silent_boot_spec(Database::Mysql, &target),
-            "{ path = \"../../crates/silent-boot\", default-features = false, features = [\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"jwt\", \"config-center\", \"mysql\"] }"
+            "{ path = \"../../crates/silent-boot\", default-features = false, features = [\"cli\", \"openapi\", \"compression\", \"auth\", \"oidc\", \"data-admin\", \"jwt\", \"config-center\", \"scheduler\", \"mysql\"] }"
         );
         assert_eq!(
             deps.silent_spec(&target),

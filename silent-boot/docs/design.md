@@ -642,7 +642,9 @@ pub struct ConfigSnapshot {
 
 - Silent 的限流是单机令牌桶，多副本下总额约为单机限额乘以副本数；全局限流需要 Redis 方案（后置）。
 - WebSocket 与 SSE 跨副本广播需要粘性会话或 pub/sub，首版只保证单副本场景。
-- SQLite 不支持多副本共享写入，只用于单机或开发。
+- SQLite 不支持多副本共享写入，只用于单机或开发。compose/K8s 模板默认 SQLite + 卷（单副本读写），多副本需换 postgres/mysql 镜像并改连接串。
+- 定时任务处理函数在代码里注册（`AppBuilder::job`），没注册的 handler 到点只记失败日志；任务互斥靠 `sb_locks` 租约锁，租约时长与续租周期见 `[scheduler]` 配置。
+- 部署产物实测（M5）：镜像 20.3MB（distroless nonroot，数据目录属主 uid 65532）；kind 部署 3 副本就绪、迁移 Job 先行完成。
 
 ## 10. 代码生成器
 

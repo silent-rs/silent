@@ -215,6 +215,47 @@ pub struct ConfigPatch {
     pub config_value: Option<String>,
     pub remark: Option<String>,
 }
+/// 创建定时任务参数。
+#[derive(Debug, Clone)]
+pub struct NewJob {
+    pub name: String,
+    pub cron: String,
+    pub handler: String,
+    /// 1 全集群一次，2 每节点一次。
+    pub mutex: i8,
+    /// 1 启用，0 停用。
+    pub status: i8,
+    pub remark: Option<String>,
+}
+/// 更新定时任务参数（None 表示不改）。
+#[derive(Debug, Clone, Default)]
+pub struct JobPatch {
+    pub name: Option<String>,
+    pub cron: Option<String>,
+    pub handler: Option<String>,
+    pub mutex: Option<i8>,
+    pub status: Option<i8>,
+    pub remark: Option<String>,
+}
+/// 校验 cron 表达式（6 段：秒 分 时 日 月 周）。解析不了返回 400。
+/// 没启用 `scheduler` feature 时 cron crate 不在依赖里，只做段数粗检。
+fn validate_cron(cron: &str) -> AppResult<()> {
+    #[cfg(feature = "scheduler")]
+    {
+        use std::str::FromStr;
+        cron::Schedule::from_str(cron)
+            .map_err(|e| AppError::bad_request(format!("cron 表达式不合法：{e}")))?;
+    }
+    #[cfg(not(feature = "scheduler"))]
+    {
+        if cron.split_whitespace().count() != 6 {
+            return Err(AppError::bad_request(
+                "cron 表达式应为 6 段（秒 分 时 日 月 周），例如 \"0 0 2 * * *\"",
+            ));
+        }
+    }
+    Ok(())
+}
 
 impl AuthService {
     /// 用配置建服务。`db` 是默认连接。
@@ -1799,6 +1840,115 @@ impl AuthService {
     /// 强制某个用户下线（撤销其全部令牌）。在线用户页用。
     pub async fn force_logout_user(&self, user_id: &str) -> AppResult<()> {
         self.force_logout(user_id).await
+    }
+    // ---------- 定时任务 ----------
+    /// 定时任务列表（未软删，按创建时间正序）。
+    pub async fn list_jobs(&self) -> AppResult<Vec<crate::db::entity::sys_job::Model>> {
+        use crate::db::entity::sys_job;
+        let rows = sys_job::Entity::find()
+            .filter(sys_job::Column::DeletedAt.is_null())
+            .order_by_asc(sys_job::Column::CreatedAt)
+            .all(&self.db)
+            .await?;
+        Ok(rows)
+    }
+    /// 创建定时任务。cron 解析不了返回 400。
+    pub async fn create_job(
+        &self,
+        input: &NewJob,
+        operator: &str,
+    ) -> AppResult<crate::db::entity::sys_job::Model> {
+        use crate::db::entity::sys_job;
+        validate_cron(&input.cron)?;
+        let now = chrono::Local::now().naive_local();
+        let model = sys_job::ActiveModel {
+            id: Set(scru128::new_string()),
+            name: Set(input.name.clone()),
+            cron: Set(input.cron.clone()),
+            handler: Set(input.handler.clone()),
+            mutex: Set(input.mutex),
+            status: Set(input.status),
+            remark: Set(input.remark.clone()),
+            created_by: Set(Some(operator.to_owned())),
+            updated_by: Set(Some(operator.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(model)
+    }
+    /// 更新定时任务（None 表示不改）。
+    pub async fn update_job(
+        &self,
+        job_id: &str,
+        patch: &JobPatch,
+        operator: &str,
+    ) -> AppResult<crate::db::entity::sys_job::Model> {
+        use crate::db::entity::sys_job;
+        if let Some(cron) = &patch.cron {
+            validate_cron(cron)?;
+        }
+        let row = sys_job::Entity::find_by_id(job_id.to_owned())
+            .filter(sys_job::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("定时任务"))?;
+        let mut active: sys_job::ActiveModel = row.into();
+        if let Some(v) = &patch.name {
+            active.name = Set(v.clone());
+        }
+        if let Some(v) = &patch.cron {
+            active.cron = Set(v.clone());
+        }
+        if let Some(v) = &patch.handler {
+            active.handler = Set(v.clone());
+        }
+        if let Some(v) = patch.mutex {
+            active.mutex = Set(v);
+        }
+        if let Some(v) = patch.status {
+            active.status = Set(v);
+        }
+        if let Some(v) = &patch.remark {
+            active.remark = Set(Some(v.clone()));
+        }
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(chrono::Local::now().naive_local());
+        Ok(active.update(&self.db).await?)
+    }
+    /// 软删除定时任务。
+    pub async fn delete_job(&self, job_id: &str, operator: &str) -> AppResult<()> {
+        use crate::db::entity::sys_job;
+        let row = sys_job::Entity::find_by_id(job_id.to_owned())
+            .filter(sys_job::Column::DeletedAt.is_null())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("定时任务"))?;
+        let mut active: sys_job::ActiveModel = row.into();
+        let now = chrono::Local::now().naive_local();
+        active.deleted_at = Set(Some(now));
+        active.updated_by = Set(Some(operator.to_owned()));
+        active.updated_at = Set(now);
+        active.update(&self.db).await?;
+        Ok(())
+    }
+    /// 任务执行日志列表（分页，按开始时间倒序；可按任务过滤）。
+    pub async fn list_job_logs(
+        &self,
+        job_id: Option<&str>,
+        page: &crate::web::pagination::PageQuery,
+    ) -> AppResult<crate::web::pagination::PageResult<crate::db::entity::sys_job_log::Model>> {
+        use crate::db::entity::sys_job_log;
+        let mut select = sys_job_log::Entity::find();
+        if let Some(id) = job_id.filter(|s| !s.is_empty()) {
+            select = select.filter(sys_job_log::Column::JobId.eq(id.to_owned()));
+        }
+        let select = select.order_by_desc(sys_job_log::Column::StartedAt);
+        crate::web::pagination::paginate(&self.db, select, page, |m| m)
+            .await
+            .map_err(AppError::from)
     }
 }
 

@@ -1,0 +1,9 @@
+# 反向代理：把流量分发到 app 的各副本（compose DNS 按服务名轮询）。
+# 生产环境把域名与 HTTPS 证书配在这里（Caddy 自动签发）。
+{
+	auto_https off
+}
+
+:80 {
+	reverse_proxy app:8080
+}

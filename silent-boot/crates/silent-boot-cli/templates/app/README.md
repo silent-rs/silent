@@ -45,3 +45,32 @@ silent-boot dev --migrate
    之后照着 `article` 按需修改；生成的代码归你所有，再生成不会覆盖（要覆盖加 `--force`）。
 
 规则见 `AGENTS.md`。
+## 部署
+镜像三阶段构建（前端 → musl 静态编译 → distroless 非 root），前端产物编进二进制：
+```bash
+docker build -t {{ name }} .
+docker run --rm {{ name }} migrate up   # 迁移 Job：先迁移，后起服务
+```
+### Docker Compose 多副本
+```bash
+docker compose run --rm migrate        # 先迁移（一次性）
+docker compose up -d --scale app=3     # 再起 3 副本 + Caddy 反代
+```
+`deploy/compose.yaml` 里 app 的健康检查用应用自带的 `healthcheck` 子命令
+（distroless 镜像里没有 curl）。数据在 `app-data` 卷里。
+### Kubernetes
+```bash
+kubectl apply -f deploy/k8s/migrate-job.yaml
+kubectl wait --for=condition=complete job/{{ name }}-migrate --timeout=300s
+kubectl apply -f deploy/k8s/app.yaml
+```
+清单含 Deployment（3 副本滚动）、Service、Ingress、ConfigMap/Secret、PVC 与探针；
+`/readyz` 在待执行迁移时返回 503，关停时先置未就绪再排空在途请求。
+### 已知限制
+- SQLite 不支持多副本共享写入：compose/K8s 默认的 SQLite + 卷只适合单副本。
+  多副本部署请用 `--db postgres` 或 `--db mysql` 重新生成应用（镜像带对应 feature），
+  并把连接串改到共享数据库（compose 的 `DATABASE_URL` 环境变量 / K8s 的 Secret）。
+- Silent 的限流是单机令牌桶，多副本下总额约为单机限额乘以副本数；全局限流需要 Redis 方案（后置）。
+- WebSocket 与 SSE 跨副本广播需要粘性会话或 pub/sub，首版只保证单副本场景。
+- 定时任务多副本靠租约锁互斥（`mutex=1` 全集群一次）；任务处理函数在代码里注册，
+  没注册的 handler 到点只记一条失败日志。

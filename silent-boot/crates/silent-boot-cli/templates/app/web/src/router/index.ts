@@ -72,6 +72,12 @@ const routes: RouteRecordRaw[] = [
         meta: { perm: 'system:config-center:list' },
       },
       {
+        path: 'system/job',
+        name: 'system-job',
+        component: () => import('@/views/system/JobView.vue'),
+        meta: { perm: 'system:job:list' },
+      },
+      {
         path: 'system/data',
         name: 'system-data',
         component: () => import('@/views/system/DataView.vue'),

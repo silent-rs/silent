@@ -1,0 +1,139 @@
+# K8s 部署清单：先迁移后滚动。
+# 顺序：先跑 migrate Job（同一镜像执行 migrate up），成功后再滚 Deployment。
+#   kubectl apply -f deploy/k8s/migrate-job.yaml
+#   kubectl wait --for=condition=complete job/{{ name }}-migrate --timeout=300s
+#   kubectl apply -f deploy/k8s/
+# 镜像名与配置通过 ConfigMap/Secret 注入，改镜像版本只改 kustomization 或重新 apply。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ name }}-config
+data:
+  APP__SERVER__LISTEN: "0.0.0.0:8080"
+  APP__APP__ENV: "production"
+  # 数据库地址：默认 SQLite（单副本，数据在 PVC 里）。多副本部署时改用共享数据库：
+  # 用 --db postgres/mysql 重新生成应用（镜像带对应 feature），这里改成
+  # postgres://user:pass@host:5432/dbname 并把 Secret 里的连接串同步改掉。
+  APP__DATABASE__URL: "sqlite:///app/data/app.db"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ name }}-secret
+type: Opaque
+stringData:
+  # 部署前改成真实值（或用 sealed-secrets / 外部 secret 管理注入）。
+  # 多副本共享数据库时在这里放完整连接串（覆盖 ConfigMap 的 SQLite 默认值）。
+  APP__DATABASE__URL: "sqlite:///app/data/app.db"
+  APP__AUTH__SESSION_SECRET: "change-me-to-a-long-random-secret"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ name }}
+  labels:
+    app: {{ name }}
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: {{ name }}
+  template:
+    metadata:
+      labels:
+        app: {{ name }}
+    spec:
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ name }}-data
+      containers:
+        - name: app
+          image: "{{ name }}:latest"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: {{ name }}-config
+            - secretRef:
+                name: {{ name }}-secret
+          env:
+            # 每副本一个实例标识（调度锁 owner、日志标签）。
+            - name: INSTANCE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ name }}
+  labels:
+    app: {{ name }}
+spec:
+  selector:
+    app: {{ name }}
+  ports:
+    - port: 80
+      targetPort: 8080
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ name }}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+spec:
+  rules:
+    - host: "{{ name }}.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ name }}
+                port:
+                  number: 80
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ name }}-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

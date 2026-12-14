@@ -28,6 +28,6 @@ pub mod user;
 pub use middleware::Auth;
 #[cfg(feature = "oidc")]
 pub use oidc::OidcClient;
-pub use service::{AuthService, LoginOutcome, RequestContext};
+pub use service::{AuthService, JobPatch, LoginOutcome, NewJob, RequestContext};
 pub use token::{TokenPair, TokenService};
 pub use user::CurrentUser;

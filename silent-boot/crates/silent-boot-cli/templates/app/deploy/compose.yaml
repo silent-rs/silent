@@ -1,0 +1,50 @@
+# 多副本部署：app 可横向扩（docker compose up --scale app=3）。
+# 先迁移后滚动：先跑 migrate 服务（一次性 Job），成功后再起 app。
+#   docker compose run --rm migrate
+#   docker compose up -d --scale app=3
+# 健康检查用应用自带的 healthcheck 子命令（distroless 镜像里没有 curl）。
+services:
+  migrate:
+    build: .
+    image: "{{ name }}:latest"
+    environment:
+      APP__DATABASE__URL: ${DATABASE_URL:-sqlite:///app/data/app.db}
+    volumes:
+      - app-data:/app/data
+    command: ["migrate", "up"]
+    restart: "no"
+
+  app:
+    build: .
+    image: "{{ name }}:latest"
+    environment:
+      APP__SERVER__LISTEN: "0.0.0.0:8080"
+      APP__DATABASE__URL: ${DATABASE_URL:-sqlite:///app/data/app.db}
+      # 每副本一个实例标识（调度锁 owner、日志标签）。compose 默认用容器主机名。
+      INSTANCE_ID: ${INSTANCE_ID:-}
+    volumes:
+      - app-data:/app/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["./app", "healthcheck", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  app-data:

@@ -63,6 +63,13 @@ pub struct LockGuard {
 }
 
 impl LockGuard {
+    /// 续租：把租约往后延 `lease`。锁已被别人接管（行不存在或持有者变了）时返回 `false`。
+    ///
+    /// 长任务执行期间定时调用，避免租约到期后被别的实例接管、同一任务跑两遍。
+    pub async fn renew(&self, lease: Duration) -> Result<bool, LockError> {
+        Ok(renew(&self.db, &self.name, &self.owner, lease).await?)
+    }
+
     /// 释放锁，等释放完成才返回。
     ///
     /// 命令执行完进程可能马上退出：那时 Drop 里排给运行时的后台任务不一定来得及跑，
@@ -102,7 +109,7 @@ pub async fn acquire(
     ensure_table(db).await?;
     let deadline = Instant::now() + options.timeout;
     loop {
-        let lease_until = unix_now() + options.lease.as_secs() as i64;
+        let lease_until = unix_now_ms() + options.lease.as_millis() as i64;
         if try_acquire(db, name, owner, lease_until).await? {
             return Ok(LockGuard {
                 db: db.clone(),
@@ -123,10 +130,11 @@ pub async fn acquire(
     }
 }
 
-fn unix_now() -> i64 {
+/// 当前 Unix 时间（毫秒）。租约用毫秒算：秒级时间戳会把亚秒租约截断成 0。
+fn unix_now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
@@ -190,10 +198,27 @@ async fn try_acquire(
         .and_where(
             Expr::col(Alias::new("owner"))
                 .eq(owner.to_owned())
-                .or(Expr::col(Alias::new("lease_until")).lt(unix_now())),
+                .or(Expr::col(Alias::new("lease_until")).lt(unix_now_ms())),
         )
         .to_owned();
     Ok(db.execute(&update).await?.rows_affected() > 0)
+}
+
+/// 续租一次：只有持有者本人能把自己的租约往后延。返回是否续租成功。
+pub async fn renew(
+    db: &DatabaseConnection,
+    name: &str,
+    owner: &str,
+    lease: Duration,
+) -> Result<bool, DbErr> {
+    let lease_until = unix_now_ms() + lease.as_millis() as i64;
+    let stmt = Query::update()
+        .table(Alias::new(LOCK_TABLE))
+        .values([(Alias::new("lease_until"), Expr::val(lease_until))])
+        .and_where(Expr::col(Alias::new("name")).eq(name.to_owned()))
+        .and_where(Expr::col(Alias::new("owner")).eq(owner.to_owned()))
+        .to_owned();
+    Ok(db.execute(&stmt).await?.rows_affected() > 0)
 }
 
 async fn release(db: &DatabaseConnection, name: &str, owner: &str) -> Result<(), DbErr> {
