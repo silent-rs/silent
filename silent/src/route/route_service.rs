@@ -55,7 +55,7 @@ impl Route {
             .collect();
 
         let mut static_children = HashMap::new();
-        let mut dynamic_children = SmallVec::<[usize; 4]>::new();
+        let mut dynamic_children = SmallVec::<usize, 4>::new();
         for (idx, child) in children.iter().enumerate() {
             if let Some(key) = child.segment.as_static_key() {
                 static_children.insert(key.into(), idx);

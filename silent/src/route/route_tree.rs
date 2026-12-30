@@ -126,7 +126,7 @@ pub struct RouteTree {
     pub(crate) handler: HashMap<Method, Arc<dyn Handler>>,
     pub(crate) middlewares: Arc<[Arc<dyn MiddleWareHandler>]>,
     pub(crate) static_children: HashMap<Box<str>, usize>,
-    pub(crate) dynamic_children: SmallVec<[usize; 4]>,
+    pub(crate) dynamic_children: SmallVec<usize, 4>,
     pub(crate) middleware_start: usize,
     pub(crate) state: Option<crate::State>,
     pub(crate) segment: SpecialSeg,
@@ -351,7 +351,7 @@ impl RouteTree {
         let full_path = path.as_ref();
         let remain_slice = &full_path[offset..];
 
-        let mut candidate_indices: SmallVec<[usize; 8]> = SmallVec::new();
+        let mut candidate_indices: SmallVec<usize, 8> = SmallVec::new();
         if remain_slice.is_empty() {
             candidate_indices.extend(self.static_children.values().copied());
             candidate_indices.extend(self.dynamic_children.iter().copied());
@@ -397,7 +397,7 @@ impl RouteTree {
 
     fn path_can_resolve(&self, offset: usize, full_path: &str) -> bool {
         let remain = &full_path[offset..];
-        let mut candidate_indices: SmallVec<[usize; 8]> = SmallVec::new();
+        let mut candidate_indices: SmallVec<usize, 8> = SmallVec::new();
         if remain.is_empty() {
             candidate_indices.extend(self.static_children.values().copied());
             candidate_indices.extend(self.dynamic_children.iter().copied());
