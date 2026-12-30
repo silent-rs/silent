@@ -55,7 +55,10 @@ impl CertificateStore {
             .collect();
         let key = self.key_der.to_private_der();
 
-        let mut rustls_config = rustls::ServerConfig::builder()
+        let provider =
+            rustls::crypto::CryptoProvider::get_default().context("未安装 rustls 加密提供者")?;
+        let mut rustls_config = rustls::ServerConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(chain, key)?;
         rustls_config.alpn_protocols = alpn.iter().map(|proto| proto.to_vec()).collect();

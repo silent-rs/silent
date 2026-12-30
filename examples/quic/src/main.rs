@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bytes::Bytes;
 use silent::prelude::*;
 use silent::quic::{QuicSession, QuicTransportConfig, WebTransportHandler, WebTransportStream};
@@ -11,7 +11,6 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
-    install_rustls_provider()?;
 
     let quic_port = 4433;
     let routes = build_routes(quic_port);
@@ -66,12 +65,6 @@ fn init_tracing() {
         .with_thread_ids(true)
         .compact()
         .init();
-}
-
-fn install_rustls_provider() -> Result<()> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| anyhow!("初始化 Rustls 加密提供者失败"))
 }
 
 // 为示例提供一个证书加载方法：复用 tls 示例的本地证书
