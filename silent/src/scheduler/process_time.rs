@@ -25,10 +25,7 @@ impl TryFrom<String> for ProcessTime {
     type Error = anyhow::Error;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        match DateTime::<Local>::from_str(&value) {
-            Ok(datetime) => Ok(ProcessTime::Datetime(datetime)),
-            Err(_) => Ok(ProcessTime::Crontab(Box::from(Schedule::from_str(&value)?))),
-        }
+        value.parse()
     }
 }
 
@@ -36,6 +33,14 @@ impl TryFrom<&str> for ProcessTime {
     type Error = anyhow::Error;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl FromStr for ProcessTime {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match DateTime::<Local>::from_str(value) {
             Ok(datetime) => Ok(ProcessTime::Datetime(datetime)),
             Err(_) => Ok(ProcessTime::Crontab(Box::from(Schedule::from_str(value)?))),
@@ -88,6 +93,10 @@ mod tests {
         let process_time =
             ProcessTime::Crontab(Box::from(Schedule::from_str("0 0 0 1 1 ? 2015").unwrap()));
         assert!(!process_time.is_active());
+        assert!(matches!(
+            "* * * * * *".parse::<ProcessTime>(),
+            Ok(ProcessTime::Crontab(_))
+        ));
         assert!(ProcessTime::try_from("2023-01-01T00:00:00Z".to_string()).is_ok());
         assert!(ProcessTime::try_from("2023-01-01 00:00:00").is_err());
     }
