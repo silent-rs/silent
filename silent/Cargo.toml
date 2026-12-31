@@ -83,6 +83,7 @@ grpc = [
 scheduler = [
     "server",
     "dep:cron",
+    "dep:jiff",
     "dep:async-lock",
     "dep:async-global-executor",
 ]
@@ -113,7 +114,6 @@ anyhow = "1"
 async-lock = { version = "3", optional = true }
 async-trait = "0.1"
 bytes = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-util = "0.3"
 futures = "0.3"
 headers = "0.4"
@@ -144,7 +144,7 @@ async-fs = { version = "2", optional = true }
 async-global-executor = { version = "3", optional = true }
 async-channel = { version = "2", optional = true }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["chrono", "env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["local-time", "env-filter"] }
 url = "2"
 urlencoding = { version = "2", optional = true }
 uuid = "1"
@@ -155,7 +155,8 @@ async-compression = { version = "0.4", optional = true, features = [
 ] }
 
 # Scheduler
-cron = { version = "0.17", optional = true }
+cron = { version = "0.18", optional = true }
+jiff = { version = "1", optional = true }
 
 # Multipart
 multer = { version = "3", optional = true }
