@@ -67,7 +67,14 @@ impl HandlerWrapperStatic {
         let mut sanitized = PathBuf::new();
         for component in Path::new(trimmed).components() {
             match component {
-                Component::Normal(seg) => sanitized.push(seg),
+                Component::Normal(seg) => {
+                    // Windows 上 push 会重新解析路径段，不能让中间的盘符替换已有路径。
+                    #[cfg(windows)]
+                    if !Path::new(seg).components().eq([Component::Normal(seg)]) {
+                        return None;
+                    }
+                    sanitized.push(seg);
+                }
                 Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
             }
@@ -282,6 +289,56 @@ mod tests {
             res.body.frame().await.unwrap().unwrap().data_ref().unwrap(),
             &Bytes::from(CONTENT)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_drive_prefix_in_any_component() {
+        for path in ["C:file", "docs/C:file", "docs/c:/file", r"docs\D:\file"] {
+            assert!(
+                HandlerWrapperStatic::sanitize_path_param(path).is_none(),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            HandlerWrapperStatic::sanitize_path_param(r"docs\file").unwrap(),
+            std::path::Path::new("docs/file")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_unix_filenames_with_colons() {
+        assert_eq!(
+            HandlerWrapperStatic::sanitize_path_param("docs/a:b").unwrap(),
+            std::path::Path::new("docs/a:b")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_parent_paths_after_decoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("public");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(dir.path().join("outside.txt"), "private").unwrap();
+        let handler = HandlerWrapperStatic::new(
+            root.to_str().unwrap(),
+            StaticOptions::default().with_directory_listing(),
+        );
+        for path in ["../outside.txt", "%2e%2e%2foutside.txt", "%2E%2E/"] {
+            let mut req = Request::default();
+            req.set_path_params("path".to_owned(), PathParam::path_owned(path.to_owned()));
+            assert!(
+                matches!(
+                    handler.call(req).await,
+                    Err(SilentError::BusinessError {
+                        code: StatusCode::NOT_FOUND,
+                        ..
+                    })
+                ),
+                "{path}"
+            );
+        }
     }
 
     #[tokio::test]
