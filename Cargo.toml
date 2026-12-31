@@ -17,8 +17,8 @@ homepage = "https://github.com/silent-rs/silent"
 license = "Apache-2.0"
 readme = "./readme.md"
 repository = "https://github.com/silent-rs/silent"
-rust-version = "1.95"
-version = "2.16.3"
+rust-version = "1.100"
+version = "2.16.4"
 
 [profile.release]
 opt-level = 3
