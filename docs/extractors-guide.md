@@ -315,14 +315,15 @@ enum Role {
 let role = query_param::<Role>(&mut req, "role").await.unwrap();
 ```
 
-### DateTime 类型
+### 时间戳类型
+
+对于带偏移的 RFC 3339 参数，可以先提取字符串，再用 `time` 解析（启用 `parsing` feature）。
 
 ```rust
-use chrono::{DateTime, Utc};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-let created_at = query_param::<DateTime<Utc>>(&mut req, "created_at")
-    .await
-    .unwrap();
+let raw = query_param::<String>(&mut req, "created_at").await.unwrap();
+let created_at = OffsetDateTime::parse(&raw, &Rfc3339).unwrap();
 ```
 
 ### 自定义类型

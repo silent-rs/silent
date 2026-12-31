@@ -47,7 +47,7 @@ async fn create_todo(mut req: Request) -> Result<Response> {
     }
 
     let db = req.get_state::<Db>()?.clone();
-    let now = chrono::Local::now().naive_local();
+    let now = crate::model::now_local();
     let todo = Todo {
         id: scru128::new_string(),
         title: input.title.trim().to_string(),
@@ -99,7 +99,7 @@ async fn update_todo(mut req: Request) -> Result<Response> {
         todo.completed = completed;
     }
 
-    todo.updated_at = chrono::Local::now().naive_local();
+    todo.updated_at = crate::model::now_local();
 
     Ok(Response::json(todo))
 }

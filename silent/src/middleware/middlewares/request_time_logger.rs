@@ -1,15 +1,14 @@
 use crate::{Handler, MiddleWareHandler, Next, Request, Response, Result};
 use async_trait::async_trait;
-use chrono::Utc;
+use std::time::Instant;
 
 /// 请求耗时日志中间件
 ///
 /// # 已弃用
 ///
-/// 此中间件将在 v2.17.0 版本移除，请使用 [`Logger`](super::Logger) 替代。
+/// 此中间件已弃用，请使用 [`Logger`](super::Logger) 替代。
 ///
 /// `Logger` 相比 `RequestTimeLogger` 的改进：
-/// - 使用 `Instant` 单调时钟替代 `Utc::now().time()`，避免跨午夜负值问题
 /// - 使用 tracing 结构化字段替代位置参数字符串
 /// - 安全获取客户端 IP，不再 panic
 /// - 区分 4xx（WARN）和 5xx（ERROR）日志级别
@@ -20,7 +19,7 @@ use chrono::Utc;
 ///
 /// let _ = RequestTimeLogger::new();
 /// ```
-#[deprecated(since = "2.15.0", note = "将在 v2.17.0 移除，请使用 Logger 替代")]
+#[deprecated(since = "2.15.0", note = "请使用 Logger 替代")]
 #[derive(Default, Clone)]
 pub struct RequestTimeLogger;
 
@@ -39,10 +38,9 @@ impl MiddleWareHandler for RequestTimeLogger {
         let url = req.uri().to_string().clone();
         let http_version = req.version();
         let peer_addr = req.remote();
-        let start_time = Utc::now().time();
+        let start_time = Instant::now();
         let res = next.call(req).await;
-        let end_time = Utc::now().time();
-        let req_time = end_time - start_time;
+        let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
         Ok(match res {
             Ok(res) => {
                 if res.status.as_u16() >= 400 {
@@ -54,7 +52,7 @@ impl MiddleWareHandler for RequestTimeLogger {
                         http_version,
                         res.status.as_u16(),
                         res.content_length().lower(),
-                        req_time.num_nanoseconds().unwrap_or(0) as f64 / 1000000.0
+                        elapsed_ms
                     );
                 } else {
                     tracing::info!(
@@ -65,7 +63,7 @@ impl MiddleWareHandler for RequestTimeLogger {
                         http_version,
                         res.status.as_u16(),
                         res.content_length().lower(),
-                        req_time.num_nanoseconds().unwrap_or(0) as f64 / 1000000.0
+                        elapsed_ms
                     );
                 }
                 res
@@ -79,7 +77,7 @@ impl MiddleWareHandler for RequestTimeLogger {
                     http_version,
                     e.status().as_u16(),
                     0,
-                    req_time.num_nanoseconds().unwrap_or(0) as f64 / 1000000.0,
+                    elapsed_ms,
                     e.to_string()
                 );
                 e.into()

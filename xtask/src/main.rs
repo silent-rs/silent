@@ -320,7 +320,12 @@ fn prune_bombardier_json(
     }
 
     // 环境信息
-    let ts = chrono::Local::now().naive_local().to_string();
+    let ts = time::OffsetDateTime::now_local()
+        .map_err(|e| e.to_string())?
+        .format(time::macros::format_description!(
+            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]"
+        ))
+        .map_err(|e| e.to_string())?;
     let hostname = get_hostname();
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;

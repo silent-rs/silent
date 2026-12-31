@@ -1,11 +1,13 @@
-use chrono::{DateTime, Local, Utc};
 use cron::Schedule;
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use serde::{Serialize, Serializer};
 use std::str::FromStr;
 
 #[derive(Debug, Clone)]
 pub enum ProcessTime {
-    Datetime(DateTime<Local>),
+    /// 一次性任务按绝对时间执行，不受系统时区变化影响。
+    Datetime(Timestamp),
+    /// cron 表达式按系统本地时间匹配。
     Crontab(Box<Schedule>),
 }
 
@@ -15,8 +17,12 @@ impl Serialize for ProcessTime {
         S: Serializer,
     {
         match self {
-            ProcessTime::Datetime(d) => serializer.serialize_str(&d.to_string()),
-            ProcessTime::Crontab(s) => serializer.serialize_str(&s.to_string()),
+            // 延续原来的本地时间 + 数字偏移格式，不附加 IANA 时区名。
+            Self::Datetime(d) => serializer.collect_str(
+                &d.to_zoned_datetime(TimeZone::system())
+                    .strftime("%F %T%.f %:z"),
+            ),
+            Self::Crontab(s) => serializer.collect_str(s),
         }
     }
 }
@@ -41,36 +47,35 @@ impl FromStr for ProcessTime {
     type Err = anyhow::Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match DateTime::<Local>::from_str(value) {
-            Ok(datetime) => Ok(ProcessTime::Datetime(datetime)),
-            Err(_) => Ok(ProcessTime::Crontab(Box::from(Schedule::from_str(value)?))),
+        if let Ok(timestamp) = value
+            .parse::<Timestamp>()
+            .or_else(|_| Timestamp::strptime("%F %T%.f %:z", value))
+        {
+            return Ok(Self::Datetime(timestamp));
         }
+        Ok(Self::Crontab(Box::new(value.parse()?)))
     }
 }
 
-impl TryFrom<DateTime<Local>> for ProcessTime {
-    type Error = anyhow::Error;
-
-    fn try_from(value: DateTime<Local>) -> Result<Self, Self::Error> {
-        Ok(ProcessTime::Datetime(value))
+impl From<Timestamp> for ProcessTime {
+    fn from(value: Timestamp) -> Self {
+        Self::Datetime(value)
     }
 }
 
-impl TryFrom<DateTime<Utc>> for ProcessTime {
-    type Error = anyhow::Error;
-
-    fn try_from(value: DateTime<Utc>) -> Result<Self, Self::Error> {
-        Ok(ProcessTime::Datetime(value.into()))
+impl From<ZonedDateTime> for ProcessTime {
+    fn from(value: ZonedDateTime) -> Self {
+        Self::Datetime(value.timestamp())
     }
 }
 
 impl ProcessTime {
     pub(crate) fn is_active(&self) -> bool {
         match self {
-            ProcessTime::Datetime(datetime) => {
-                datetime.timestamp_millis() <= Local::now().timestamp_millis()
+            Self::Datetime(datetime) => {
+                datetime.as_millisecond() <= Timestamp::now().as_millisecond()
             }
-            ProcessTime::Crontab(crontab) => crontab.includes(Local::now()),
+            Self::Crontab(crontab) => crontab.includes(&ZonedDateTime::now()),
         }
     }
 }
@@ -81,23 +86,39 @@ mod tests {
 
     #[test]
     fn test_process_time() {
-        let datetime = Local::now();
-        let process_time =
-            ProcessTime::Datetime(datetime + chrono::TimeDelta::try_seconds(10).unwrap());
-        assert!(!process_time.is_active());
-        let process_time = ProcessTime::try_from(datetime).unwrap();
-        assert!(process_time.is_active());
-        let process_time =
-            ProcessTime::Crontab(Box::from(Schedule::from_str("* * * * * *").unwrap()));
-        assert!(process_time.is_active());
-        let process_time =
-            ProcessTime::Crontab(Box::from(Schedule::from_str("0 0 0 1 1 ? 2015").unwrap()));
-        assert!(!process_time.is_active());
-        assert!(matches!(
-            "* * * * * *".parse::<ProcessTime>(),
-            Ok(ProcessTime::Crontab(_))
-        ));
-        assert!(ProcessTime::try_from("2023-01-01T00:00:00Z".to_string()).is_ok());
+        let now = Timestamp::now();
+        assert!(!ProcessTime::from(now + std::time::Duration::from_secs(10)).is_active());
+        assert!(ProcessTime::from(now).is_active());
+        assert!(ProcessTime::try_from("* * * * * *").unwrap().is_active());
+        assert!(
+            !ProcessTime::try_from("0 0 0 1 1 ? 2015")
+                .unwrap()
+                .is_active()
+        );
         assert!(ProcessTime::try_from("2023-01-01 00:00:00").is_err());
+    }
+
+    #[test]
+    fn accepts_whole_seconds_and_rejects_invalid_cron() {
+        let legacy: ProcessTime = "2026-01-01 08:00:00 +08:00".parse().unwrap();
+        let expected: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        assert!(matches!(legacy, ProcessTime::Datetime(t) if t == expected));
+        assert!("not a schedule".parse::<ProcessTime>().is_err());
+        let cron = "0 30 8 * * * *".parse::<ProcessTime>().unwrap();
+        assert_eq!(serde_json::to_value(cron).unwrap(), "0 30 8 * * * *");
+    }
+
+    #[test]
+    fn datetime_preserves_instant_across_offsets_and_legacy_strings() {
+        let expected: Timestamp = "2023-01-01T00:00:00.123Z".parse().unwrap();
+        for input in [
+            "2023-01-01T08:00:00.123+08:00",
+            "2023-01-01 08:00:00.123 +08:00",
+        ] {
+            let time = ProcessTime::try_from(input.to_owned()).unwrap();
+            let encoded = serde_json::to_value(time).unwrap();
+            let parsed: ProcessTime = encoded.as_str().unwrap().parse().unwrap();
+            assert!(matches!(parsed, ProcessTime::Datetime(t) if t == expected));
+        }
     }
 }

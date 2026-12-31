@@ -17,7 +17,7 @@ version.workspace = true
 silent = { path = "../silent", version = "2" }
 
 # OpenAPI相关依赖
-utoipa = { version = "6", features = ["chrono", "uuid"] }
+utoipa = { version = "6", features = ["time", "uuid"] }
 
 # 基础依赖
 async-trait = "0.1"
@@ -31,7 +31,6 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 
 # 可选的模式和扩展功能
-chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", optional = true, features = ["v4", "serde"] }
 
 [build-dependencies]

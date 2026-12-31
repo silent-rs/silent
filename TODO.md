@@ -10,6 +10,12 @@
 - OpenAPI 完善（Swagger UI 嵌入、宏增强、ReDoc）
 - 错误处理增强（IntoResponse trait）
 
+## 时间依赖迁移（不改 Worker）
+
+- [x] 请求计时使用 Instant，日志、示例、工具与 OpenAPI 移除直接 chrono 依赖。
+- [x] scheduler 迁移到 cron 0.18 + Jiff；校验六、七字段、日期偏移和序列化。
+- [ ] 等待 Worker 上游移除 chrono 后再检查全平台审计。
+
 ## 待开发任务
 
 ### P0：热路径关键瓶颈消除
